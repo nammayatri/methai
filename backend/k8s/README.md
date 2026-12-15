@@ -25,15 +25,15 @@ Plain manifests, same shape as the services in `nammayatri/infra` (`<env>/k8s/<n
 
 ## Build and push the image
 Jenkins: a Pipeline job on this repo with script path `backend/Jenkinsfile`. It builds the image and
-pushes `asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:<short commit>` (and
+pushes `asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/methai:<short commit>` (and
 to `ny-prod` when ticked). Put that tag in `deployment.yaml`.
 
 By hand:
 ```sh
 cd backend
 TAG=$(git rev-parse --short=7 HEAD)
-docker build --platform linux/amd64 -t asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:$TAG .
-docker push asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:$TAG
+docker build --platform linux/amd64 -t asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/methai:$TAG .
+docker push asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/methai:$TAG
 ```
 
 ## Deploy

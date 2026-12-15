@@ -25,7 +25,7 @@ pipeline {
     )
   }
   environment {
-    IMAGE_NAME = 'voice-assistant-service'
+    IMAGE_NAME = 'methai'
     GCP_AR_SANDBOX = 'asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat'
     GCP_AR_PROD = 'asia-south1-docker.pkg.dev/ny-prod/beckn-uat'
   }

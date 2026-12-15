@@ -24,7 +24,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: voice-assistant-service
-          image: asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:<short-commit-sha> # from the Jenkins build (backend/Jenkinsfile)
+          image: asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/methai:<short-commit-sha> # from the Jenkins build (backend/Jenkinsfile)
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
