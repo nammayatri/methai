@@ -59,6 +59,6 @@
     "react-native-audio-api": "^0.13.6",
     "react-test-renderer": "^19.3.1",
     "typescript": "^7.0.2",
-    "ws": "^8.22.0"
+    "ws": "^8.23.2"
   }
 }
