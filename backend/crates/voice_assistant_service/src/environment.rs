@@ -1,0 +1,143 @@
+use std::{env, fs, time::Duration};
+
+#[derive(Clone, Debug)]
+pub enum AuthMode {
+    Off,
+    /// Logins are checked with the rider backend's /internal/auth, and the driver backend's when it is
+    /// set (the driver app sends `x-assistant-app: driver`).
+    Backend {
+        rider: AuthBackend,
+        driver: Option<AuthBackend>,
+    },
+}
+
+/// A backend's `GET /internal/auth` (the one location-tracking-service uses): the app's `token` plus
+/// the internal `api-key` in, the user's id out.
+#[derive(Clone)]
+pub struct AuthBackend {
+    pub url: String,
+    pub api_key: String,
+}
+
+// The key never goes into a log line (main prints the auth settings at start-up).
+impl std::fmt::Debug for AuthBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (api-key set)", self.url)
+    }
+}
+
+/// `<NAME>_AUTH_URL` and `<NAME>_AUTH_API_KEY` (or ~/.config/<file>); None when the URL is unset.
+fn auth_backend(name: &str, file: &str) -> anyhow::Result<Option<AuthBackend>> {
+    let Some(url) = env::var(format!("{name}_AUTH_URL")).ok().filter(|v| !v.trim().is_empty()) else { return Ok(None) };
+    let api_key = secret(&format!("{name}_AUTH_API_KEY"), file)
+        .ok_or_else(|| anyhow::anyhow!("{name}_AUTH_URL is set but {name}_AUTH_API_KEY is not (the internal api-key /internal/auth checks)"))?;
+    Ok(Some(AuthBackend { url: url.trim().to_string(), api_key }))
+}
+
+/// Namma Yatri's APIRateLimitOptions: at most `limit` hits per `limit_reset_time_in_sec`. 0 = off.
+#[derive(Clone, Debug)]
+pub struct RateLimitOptions {
+    pub limit: u32,
+    pub limit_reset_time_in_sec: u64,
+}
+
+/// Rate limits (see rate_limit/).
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Where the per-rider counts live, shared by all pods; unset = in memory (local runs).
+    pub redis_url: Option<String>,
+    pub redis_cluster: bool,
+    /// Per rider (or driver), all routes together.
+    pub api: RateLimitOptions,
+}
+
+/// GET /realtime: speech to speech over a WebSocket, relayed to Grid's /realtime.
+#[derive(Clone, Debug)]
+pub struct Realtime {
+    /// Models the apps may open (each open socket holds one of the Grid key's parallel slots).
+    pub models: Vec<String>,
+    /// Open sockets per user at once.
+    pub max_per_user: u32,
+    /// Open sockets at once on this pod, kept under the Grid key's parallel limit.
+    pub max_open: u32,
+    /// A session is closed after this long, however busy.
+    pub max_session: Duration,
+    /// …or after this long without a frame from the app.
+    pub idle: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub port: u16,
+    /// Grid (grid.ai.juspay.net) key; every chat model is served there.
+    pub grid_key: Option<String>,
+    pub grid_base_url: String,
+    pub auth: AuthMode,
+    pub auth_cache: Duration,
+    pub limits: Limits,
+    pub realtime: Realtime,
+}
+
+fn var(name: &str, default: &str) -> String {
+    env::var(name).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+/// <NAME>_RATE_LIMIT and <NAME>_RATE_LIMIT_WINDOW_SECS.
+fn rate_limit(name: &str, limit: &str, secs: &str) -> anyhow::Result<RateLimitOptions> {
+    Ok(RateLimitOptions {
+        limit: var(&format!("{name}_RATE_LIMIT"), limit).parse()?,
+        limit_reset_time_in_sec: var(&format!("{name}_RATE_LIMIT_WINDOW_SECS"), secs).parse()?,
+    })
+}
+
+fn secret(env_name: &str, file: &str) -> Option<String> {
+    if let Ok(k) = env::var(env_name) {
+        return Some(k.trim().to_string()).filter(|k| !k.is_empty());
+    }
+    let home = env::var("HOME").ok()?;
+    fs::read_to_string(format!("{home}/.config/{file}")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let auth = match var("AUTH_MODE", "backend").as_str() {
+            "off" => AuthMode::Off,
+            "backend" => AuthMode::Backend {
+                rider: auth_backend("RIDER", "voice-assistant/rider-auth-key")?.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "AUTH_MODE=backend needs RIDER_AUTH_URL (the rider backend's /internal/auth) and RIDER_AUTH_API_KEY (or AUTH_MODE=off for local tests)"
+                    )
+                })?,
+                driver: auth_backend("DRIVER", "voice-assistant/driver-auth-key")?,
+            },
+            other => anyhow::bail!("AUTH_MODE must be 'backend' or 'off', not {other:?}"),
+        };
+        Ok(Self {
+            port: var("PORT", "8790").parse()?,
+            grid_key: secret("GRID_API_KEY", "grid/key"),
+            grid_base_url: var("GRID_BASE_URL", "https://grid.ai.juspay.net/v1").trim_end_matches('/').to_string(),
+            auth,
+            auth_cache: Duration::from_secs(var("AUTH_CACHE_SECS", "300").parse()?),
+            limits: Limits {
+                redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
+                redis_cluster: var("REDIS_CLUSTER", "false") == "true",
+                api: rate_limit("API", "120", "60")?,
+            },
+            realtime: Realtime {
+                models: var("REALTIME_MODELS", "juspay-sts,ming-3").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
+                max_per_user: var("REALTIME_MAX_PER_USER", "1").parse()?,
+                max_open: var("REALTIME_MAX_OPEN", "4").parse()?,
+                max_session: Duration::from_secs(var("REALTIME_MAX_SESSION_SECS", "600").parse()?),
+                idle: Duration::from_secs(var("REALTIME_IDLE_SECS", "60").parse()?),
+            },
+        })
+    }
+}
+
+/// What every handler gets: settings and the HTTP client (ctx), the login check and the rate limits.
+#[derive(Clone)]
+pub struct AppState {
+    pub ctx: crate::common::Ctx,
+    pub auth: std::sync::Arc<crate::middleware::auth::Auth>,
+    pub limits: std::sync::Arc<crate::rate_limit::RateLimits>,
+}

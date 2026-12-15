@@ -1,0 +1,31 @@
+# Non-secret settings. Keys and passwords go in the Secret (secret.example.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voice-assistant-service
+  namespace: voice-assistant
+data:
+  PORT: "8790"
+
+  # Login check: the rider app's token is checked with the rider backend's /internal/auth (the call
+  # location-tracking-service makes). Must be the backend the APK logs into (master for this build).
+  AUTH_MODE: "backend"
+  RIDER_AUTH_URL: "http://<rider-app-service>.<namespace>.svc.cluster.local:8013/internal/auth" # TODO: master's in-cluster rider-app address
+  # DRIVER_AUTH_URL: "http://<driver-app-service>.<namespace>.svc.cluster.local:8016/internal/auth"
+  AUTH_CACHE_SECS: "300"
+
+  # HTTP /chat rate limit per rider. Without REDIS_URL the counts are kept in memory (fine for one pod).
+  # REDIS_URL: "redis://<master-redis>:6379"
+  REDIS_CLUSTER: "false"
+  API_RATE_LIMIT: "120"
+  API_RATE_LIMIT_WINDOW_SECS: "60"
+
+  GRID_BASE_URL: "https://grid.ai.juspay.net/v1"
+
+  # Realtime (speech to speech). Every open session holds one of the Grid key's parallel slots (5
+  # today), so keep REALTIME_MAX_OPEN x replicas under that limit.
+  REALTIME_MODELS: "juspay-sts,ming-3"
+  REALTIME_MAX_PER_USER: "1"
+  REALTIME_MAX_OPEN: "4"
+  REALTIME_MAX_SESSION_SECS: "600"
+  REALTIME_IDLE_SECS: "60"

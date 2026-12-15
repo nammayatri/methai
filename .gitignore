@@ -1,0 +1,5 @@
+node_modules/
+lib/
+apps/dashboard/data/
+.env
+.DS_Store
