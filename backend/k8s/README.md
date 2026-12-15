@@ -24,12 +24,17 @@ Plain manifests, same shape as the services in `nammayatri/infra` (`<env>/k8s/<n
 4. **Ingress.** Set the class, host and TLS secret in `ingress.yaml` to match how rider-app is exposed.
 
 ## Build and push the image
+Jenkins: a Pipeline job on this repo with script path `backend/Jenkinsfile`. It builds the image and
+pushes `asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:<short commit>` (and
+to `ny-prod` when ticked). Put that tag in `deployment.yaml`.
+
+By hand:
 ```sh
 cd backend
-docker build --platform linux/amd64 -t <registry>/voice-assistant-service:$(git rev-parse --short HEAD) .
-docker push <registry>/voice-assistant-service:$(git rev-parse --short HEAD)
+TAG=$(git rev-parse --short=7 HEAD)
+docker build --platform linux/amd64 -t asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:$TAG .
+docker push asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat/voice-assistant-service:$TAG
 ```
-Put that tag in `deployment.yaml`.
 
 ## Deploy
 ```sh

@@ -1,0 +1,93 @@
+// Builds the voice assistant service image from this repo and pushes it to GCP Artifact Registry.
+// Jenkins job: Pipeline from SCM (nammayatri/methai), script path backend/Jenkinsfile.
+// Same agent, credential and registry as nammayatri/cloud-jenkins.
+pipeline {
+  agent {
+    kubernetes {
+      label 'dind-agent'
+    }
+  }
+  parameters {
+    string(
+      name: 'commit',
+      defaultValue: '',
+      description: 'Commit to build (empty = the branch head). The image tag is its short id.'
+    )
+    booleanParam(
+      name: 'GCP_SANDBOX',
+      defaultValue: true,
+      description: 'Push to GCP Sandbox (ny-sandbox)'
+    )
+    booleanParam(
+      name: 'GCP_PROD',
+      defaultValue: false,
+      description: 'Push to Prod GCP (ny-prod)'
+    )
+  }
+  environment {
+    IMAGE_NAME = 'voice-assistant-service'
+    GCP_AR_SANDBOX = 'asia-south1-docker.pkg.dev/ny-sandbox/beckn-uat'
+    GCP_AR_PROD = 'asia-south1-docker.pkg.dev/ny-prod/beckn-uat'
+  }
+  stages {
+    stage('Validate Parameters') {
+      steps {
+        script {
+          if (!(params.GCP_SANDBOX || params.GCP_PROD)) {
+            error 'Select at least one push target'
+          }
+        }
+      }
+    }
+    stage('Checkout') {
+      steps {
+        checkout scm
+        script {
+          if (params.commit?.trim()) {
+            sh "git checkout ${params.commit.trim()}"
+          }
+          env.IMAGE_TAG = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
+          echo "Building ${env.IMAGE_NAME}:${env.IMAGE_TAG}"
+        }
+      }
+    }
+    stage('Build') {
+      steps {
+        // The Rust release build (cargo build --locked) happens inside the image build.
+        sh 'docker build --platform linux/amd64 -t "$IMAGE_NAME:$IMAGE_TAG" backend'
+      }
+    }
+    stage('Push - GCP Sandbox') {
+      when {
+        expression { params.GCP_SANDBOX }
+      }
+      steps {
+        withCredentials([file(credentialsId: 'gcp-sa-key', variable: 'GCP_KEY_FILE')]) {
+          sh 'cat $GCP_KEY_FILE | docker login -u _json_key --password-stdin https://asia-south1-docker.pkg.dev'
+          sh 'docker tag "$IMAGE_NAME:$IMAGE_TAG" "$GCP_AR_SANDBOX/$IMAGE_NAME:$IMAGE_TAG"'
+          sh 'docker push "$GCP_AR_SANDBOX/$IMAGE_NAME:$IMAGE_TAG"'
+          echo "Pushed $GCP_AR_SANDBOX/$IMAGE_NAME:$IMAGE_TAG"
+        }
+      }
+    }
+    stage('Push - Prod GCP') {
+      when {
+        expression { params.GCP_PROD }
+      }
+      steps {
+        withCredentials([file(credentialsId: 'gcp-sa-key-prod', variable: 'GCP_KEY_FILE_PROD')]) {
+          sh 'cat $GCP_KEY_FILE_PROD | docker login -u _json_key --password-stdin https://asia-south1-docker.pkg.dev'
+          sh 'docker tag "$IMAGE_NAME:$IMAGE_TAG" "$GCP_AR_PROD/$IMAGE_NAME:$IMAGE_TAG"'
+          sh 'docker push "$GCP_AR_PROD/$IMAGE_NAME:$IMAGE_TAG"'
+          echo "Pushed $GCP_AR_PROD/$IMAGE_NAME:$IMAGE_TAG"
+        }
+      }
+    }
+  }
+  post {
+    always {
+      // Free the agent's disk.
+      sh 'docker images --format "{{.Repository}}:{{.Tag}}" | grep "$IMAGE_NAME:" | xargs -r docker rmi -f || true'
+    }
+  }
+}
