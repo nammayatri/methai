@@ -1,0 +1,209 @@
+//! GET /realtime: one speech-to-speech session. The app's WebSocket is relayed frame by frame to the
+//! model's (Grid /realtime, with our key); audio and events pass through unchanged. When either side
+//! closes, goes quiet or runs too long, both sockets are closed: an open Grid socket holds one of the
+//! key's parallel slots.
+
+use std::{collections::HashMap, time::Duration};
+
+use axum::{
+    Extension,
+    extract::{
+        Query, State,
+        ws::{CloseFrame, Message as AppMsg, WebSocket, WebSocketUpgrade},
+    },
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio::time::{Instant, sleep_until};
+use tokio_tungstenite::tungstenite::Message as ModelMsg;
+
+use crate::{
+    common::{error_json, log},
+    environment::AppState,
+    middleware::auth::Rider,
+    providers::realtime::{self, Upstream},
+};
+
+/// Why a session ended (the log line, and the close reason the app gets).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum End {
+    AppClosed,
+    ModelClosed,
+    Idle,
+    MaxSession,
+}
+
+pub async fn realtime(
+    State(s): State<AppState>,
+    Extension(rider): Extension<Rider>,
+    Query(query): Query<HashMap<String, String>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let rt = &s.ctx.cfg.realtime;
+    let Some(model) = query.get("model").or(rt.models.first()).cloned() else {
+        return error_json(StatusCode::SERVICE_UNAVAILABLE, "Realtime is off (REALTIME_MODELS is empty)").into_response();
+    };
+    if !rt.models.contains(&model) {
+        return error_json(StatusCode::BAD_REQUEST, &format!("{model} isn't available for realtime")).into_response();
+    }
+    let Some(user_slot) = s.limits.realtime_per_user.open(&rider.id) else {
+        return error_json(StatusCode::TOO_MANY_REQUESTS, "A voice session is already open").into_response();
+    };
+    let Ok(pod_slot) = s.limits.realtime_open.clone().try_acquire_owned() else {
+        log(&format!("realtime {model} busy: every slot on this pod is in use  rider={}", rider.id));
+        return error_json(StatusCode::SERVICE_UNAVAILABLE, "Voice is busy, try again in a moment").into_response();
+    };
+    // Before the upgrade, so a busy or failing Grid answers the app with an HTTP status.
+    let upstream = match realtime::connect(&s.ctx, &model).await {
+        Ok(upstream) => upstream,
+        Err(f) => {
+            log(&format!("realtime {model} {} rider={} {}", f.status.as_u16(), rider.id, f.message));
+            return f.into_response();
+        }
+    };
+    let (idle, max_session) = (rt.idle, rt.max_session);
+    ws.on_upgrade(move |socket| async move {
+        let t0 = Instant::now();
+        let end = relay(socket, upstream, idle, max_session).await;
+        drop((user_slot, pod_slot));
+        log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
+    })
+}
+
+/// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
+/// passes; then closes both.
+async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Duration) -> End {
+    let (mut app_tx, mut app_rx) = app.split();
+    let (mut model_tx, mut model_rx) = model.split();
+    let deadline = Instant::now() + max_session;
+    let mut last_from_app = Instant::now();
+    let end = loop {
+        tokio::select! {
+            _ = sleep_until(deadline) => break End::MaxSession,
+            _ = sleep_until(last_from_app + idle) => break End::Idle,
+            frame = app_rx.next() => {
+                let forward = match frame {
+                    Some(Ok(AppMsg::Text(t))) => ModelMsg::Text(t.as_str().into()),
+                    Some(Ok(AppMsg::Binary(b))) => ModelMsg::Binary(b),
+                    // Pings keep the session alive (axum answers them).
+                    Some(Ok(AppMsg::Ping(_) | AppMsg::Pong(_))) => { last_from_app = Instant::now(); continue; }
+                    Some(Ok(AppMsg::Close(_)) | Err(_)) | None => break End::AppClosed,
+                };
+                last_from_app = Instant::now();
+                if model_tx.send(forward).await.is_err() { break End::ModelClosed; }
+            }
+            frame = model_rx.next() => {
+                let forward = match frame {
+                    Some(Ok(ModelMsg::Text(t))) => AppMsg::Text(t.as_str().into()),
+                    Some(Ok(ModelMsg::Binary(b))) => AppMsg::Binary(b),
+                    Some(Ok(ModelMsg::Ping(_) | ModelMsg::Pong(_) | ModelMsg::Frame(_))) => continue,
+                    Some(Ok(ModelMsg::Close(_)) | Err(_)) | None => break End::ModelClosed,
+                };
+                if app_tx.send(forward).await.is_err() { break End::AppClosed; }
+            }
+        }
+    };
+    // Always both: Grid frees the key's slot only when its socket closes.
+    let _ = model_tx.send(ModelMsg::Close(None)).await;
+    let _ = model_tx.close().await;
+    let reason = match end {
+        End::AppClosed => "",
+        End::ModelClosed => "model closed",
+        End::Idle => "idle",
+        End::MaxSession => "session too long",
+    };
+    let _ = app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() }))).await;
+    let _ = app_tx.close().await;
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{
+        accept_hdr_async, connect_async,
+        tungstenite::{Message, client::IntoClientRequest, handshake::server},
+    };
+
+    use crate::environment::{AuthMode, Config, Limits, RateLimitOptions, Realtime};
+
+    /// A stand-in for Grid: checks the key, echoes text frames, sends one binary frame on "audio".
+    async fn fake_grid() -> (String, tokio::sync::oneshot::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let check = |req: &server::Request, res: server::Response| {
+                assert_eq!(req.headers()["authorization"], "Bearer test-key");
+                assert_eq!(req.headers()["openai-beta"], "realtime=v1");
+                assert!(req.uri().query().unwrap().contains("model=model-a"));
+                Ok(res)
+            };
+            let mut ws = accept_hdr_async(tcp, check).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Text(t) if t.as_str() == "audio" => ws.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap(),
+                    Message::Text(t) => ws.send(Message::Text(format!("echo {t}").into())).await.unwrap(),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            let _ = closed_tx.send(());
+        });
+        (url, closed_rx)
+    }
+
+    async fn service(grid_url: String) -> String {
+        let cfg = Config {
+            port: 0,
+            grid_key: Some("test-key".into()),
+            grid_base_url: grid_url,
+            auth: AuthMode::Off,
+            auth_cache: std::time::Duration::from_secs(1),
+            limits: Limits { redis_url: None, redis_cluster: false, api: RateLimitOptions { limit: 0, limit_reset_time_in_sec: 60 } },
+            realtime: Realtime {
+                models: vec!["model-a".into()],
+                max_per_user: 1,
+                max_open: 4,
+                max_session: std::time::Duration::from_secs(30),
+                idle: std::time::Duration::from_secs(30),
+            },
+        };
+        let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("ws://{addr}/realtime")
+    }
+
+    #[tokio::test]
+    async fn relays_both_ways_and_closes_grid_when_the_app_leaves() {
+        let (grid, grid_closed) = fake_grid().await;
+        let url = service(grid).await;
+        let (mut app, _) = connect_async(format!("{url}?model=model-a").into_client_request().unwrap()).await.unwrap();
+
+        // A second session for the same user is refused while the first is open.
+        let second = connect_async(format!("{url}?model=model-a").into_client_request().unwrap()).await;
+        assert!(matches!(second, Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 429));
+
+        app.send(Message::Text("hello".into())).await.unwrap();
+        assert_eq!(app.next().await.unwrap().unwrap(), Message::Text("echo hello".into()));
+        app.send(Message::Text("audio".into())).await.unwrap();
+        assert_eq!(app.next().await.unwrap().unwrap(), Message::Binary(vec![1, 2, 3].into()));
+
+        app.close(None).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), grid_closed).await.expect("Grid socket closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_models_not_allowed() {
+        let url = service("http://127.0.0.1:9".into()).await;
+        let res = connect_async(format!("{url}?model=model-b").into_client_request().unwrap()).await;
+        assert!(matches!(res, Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 400));
+    }
+}

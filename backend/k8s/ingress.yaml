@@ -1,0 +1,29 @@
+# Public HTTPS + WebSocket entry for the app. The class, host and TLS secret depend on the master
+# cluster's ingress setup: match how rider-app is exposed there.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: voice-assistant-service
+  namespace: voice-assistant
+  annotations:
+    # /realtime is a WebSocket that stays open for a whole voice session (up to 10 min).
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "900"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "900"
+    nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+spec:
+  ingressClassName: nginx # TODO: master's ingress class
+  tls:
+    - hosts:
+        - voice-assistant.<master-domain> # TODO
+      secretName: voice-assistant-tls # TODO
+  rules:
+    - host: voice-assistant.<master-domain> # TODO
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: voice-assistant-service
+                port:
+                  name: http

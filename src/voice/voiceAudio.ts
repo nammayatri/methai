@@ -1,0 +1,143 @@
+// Mic and speaker plumbing shared by the voice transports: the echo-aware barge-in, the playback
+// clock and speech detection from loudness.
+import { floatToPcm16Base64, pcm16Base64ToFloat, pcmLevel } from './pcm';
+import type { PcmAudioIO } from '../providers/realtime';
+
+const RATE = 24000; // PcmAudioIO's rate
+/** Mic loudness (pcmLevel) that counts as the user talking, for this many 100 ms chunks in a row. */
+const SPEECH_LEVEL = 0.3;
+const SPEECH_CHUNKS = 3;
+/** Echo in the room outlasts the audio by a moment. */
+const ECHO_TAIL_MS = 300;
+/** Mic audio kept while the agent talks, handed over when the user cuts in (their first words). */
+const HELD_MS = 1500;
+/** The user's voice must be this much louder than the agent's echo usually is. */
+const BARGE_IN_LOUDNESS = 2.5;
+
+/**
+ * How the user can cut the agent off by talking:
+ * - 'smart' (default): the mic is held back from the agent while it talks, so it never hears its
+ *   own voice, and checked here: a voice clearly louder than its echo cuts it off and passes the
+ *   user's words on.
+ * - 'raw': the mic always goes to the agent (only where echo cancellation is reliable).
+ * - 'off': only a tap cuts it off.
+ */
+export type VoiceInterruptions = 'smart' | 'raw' | 'off';
+
+export interface VoiceAudioOptions {
+  /** A getter is read on every mic chunk, so the user's choice applies at once. */
+  voiceInterruptions: VoiceInterruptions | (() => VoiceInterruptions);
+  onMicLevel?: (level: number) => void;
+  /** The user is talking (sustained loudness), before any transcript exists. */
+  onSpeech?: () => void;
+  /** The user talked over the agent ('smart'): its voice has been stopped. */
+  onBargeIn?: () => void;
+}
+
+export interface VoiceAudio {
+  /** Opens the mic (once). `send` gets 24 kHz PCM16 base64 chunks for the agent. */
+  startMic(send: (chunk: string) => void): Promise<void>;
+  /** Queues the agent's audio (24 kHz PCM16 base64); returns its loudness. */
+  play(chunk: string): number;
+  /** Stops the agent's voice now. */
+  flush(): void;
+  /** The agent's voice is playing (or just stopped, while the room still echoes it). */
+  speaking(): boolean;
+  drained(): Promise<void>;
+  /** Stops the mic; lets queued audio finish unless `abrupt`. */
+  close(abrupt: boolean): Promise<void>;
+}
+
+export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAudio {
+  let playingUntil = 0;
+  let capturing = false;
+  let closed = false;
+  let loudChunks = 0;
+  let send: ((chunk: string) => void) | null = null;
+  // While the agent talks: the loudness of its voice, and how loud its echo is at the mic relative
+  // to that (learned while the user is quiet).
+  let agentLevel = 0;
+  let echoRatio = 0;
+  let echoSamples = 0;
+  let held: string[] = [];
+  const speaking = () => Date.now() < playingUntil + ECHO_TAIL_MS;
+  const mode = () => (typeof opts.voiceInterruptions === 'function' ? opts.voiceInterruptions() : opts.voiceInterruptions);
+  const smart = () => mode() === 'smart';
+
+  const stopAgent = () => {
+    audio.flush();
+    playingUntil = 0;
+    loudChunks = 0;
+  };
+
+  /** The user cut in: stop the agent and pass on what they said while it was talking. */
+  const bargeIn = () => {
+    if (!speaking()) return;
+    stopAgent();
+    opts.onBargeIn?.();
+    const said = held;
+    held = [];
+    for (const chunk of said) send?.(chunk);
+  };
+
+  return {
+    speaking,
+
+    async startMic(sendChunk) {
+      if (capturing) return;
+      capturing = true;
+      send = sendChunk;
+      await audio.startCapture(chunk => {
+        if (closed) return;
+        const level = pcmLevel(chunk);
+        if (speaking() && mode() !== 'raw') {
+          // Held back so the agent never hears itself; silence keeps its stream in time.
+          sendChunk(floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length)));
+          if (!smart()) return;
+          held.push(chunk);
+          if (held.length > HELD_MS / 100) held.shift();
+          // Louder than its echo could be, for a moment: the user is talking over it.
+          const expected = echoRatio * agentLevel;
+          if (echoSamples >= 10 && level >= SPEECH_LEVEL && level > expected * BARGE_IN_LOUDNESS) loudChunks++;
+          else {
+            loudChunks = 0;
+            if (agentLevel > 0.05) {
+              echoRatio = (echoRatio * echoSamples + level / agentLevel) / (echoSamples + 1);
+              echoSamples = Math.min(echoSamples + 1, 50);
+            }
+          }
+          if (loudChunks >= SPEECH_CHUNKS) bargeIn();
+          return;
+        }
+        held = [];
+        sendChunk(chunk);
+        opts.onMicLevel?.(level);
+        loudChunks = level >= SPEECH_LEVEL ? loudChunks + 1 : 0;
+        if (loudChunks === SPEECH_CHUNKS) opts.onSpeech?.();
+      });
+    },
+
+    play(chunk) {
+      audio.play(chunk);
+      // PCM16 mono 24 kHz: 48 bytes per ms, 4 base64 characters per 3 bytes.
+      playingUntil = Math.max(playingUntil, Date.now()) + (chunk.length * 3) / 4 / 48;
+      const level = pcmLevel(chunk);
+      agentLevel = agentLevel ? agentLevel * 0.8 + level * 0.2 : level;
+      return level;
+    },
+
+    flush: stopAgent,
+
+    drained: () => audio.drained(),
+
+    async close(abrupt) {
+      if (closed) return;
+      closed = true;
+      try {
+        if (abrupt) audio.flush();
+        if (capturing) await audio.stopCapture();
+        if (!abrupt) await audio.drained();
+      } catch {}
+    },
+  };
+}

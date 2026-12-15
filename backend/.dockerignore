@@ -1,0 +1,6 @@
+target
+.env
+bench/out
+debug-audio
+postman
+k8s

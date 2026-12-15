@@ -1,0 +1,197 @@
+{
+  "info": {
+    "name": "Voice assistant service",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Backend for the rider and driver apps' voice assistant (`methai/backend`).\n\nThe phone listens and speaks; each step of a turn is one **/chat** call (the rider's words + the screen → a tool call or a reply), until the model answers with text. The service checks the login, rate-limits and relays to Grid with its key.\n\nEvery route but /health needs the `token` header, checked with the rider backend (`/internal/auth`), or with the driver backend when `x-assistant-app: driver` is sent, unless the service runs with `AUTH_MODE=off`.\n\nVariables: `baseUrl` (default http://localhost:8790), `token`. Grid models need the Juspay network."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8790"
+    },
+    {
+      "key": "token",
+      "value": "dev",
+      "description": "Rider login token. Any value works with AUTH_MODE=off."
+    },
+    {
+      "key": "model",
+      "value": "",
+      "description": "The chat model to call."
+    }
+  ],
+  "item": [
+    {
+      "name": "Service",
+      "description": "Health and the list of models.",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Is the service up? No login needed. Answers `ok`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "console.log(pm.info.requestName, pm.response.responseTime + ' ms');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Models",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "token",
+                "value": "{{token}}",
+                "description": "The rider's login token (same one the app sends to the rider backend)."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/models",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "models"
+              ]
+            },
+            "description": "The realtime models allowed, and whether the Grid key is set."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "console.log(pm.info.requestName, pm.response.responseTime + ' ms');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Agent step (/chat)",
+      "description": "One step of the assistant: rider's words + screen → a tool call or a reply. Pick the model with `model`.",
+      "item": [
+        {
+          "name": "First step of a booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "token",
+                "value": "{{token}}",
+                "description": "The rider's login token (same one the app sends to the rider backend)."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/chat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "One agent step with **{{model}}**. Expect `press_element(btn_where)`.\n\nBody: an OpenAI chat-completions request (`model`, `messages`, `tools`), exactly what the app sends. The messages carry the rider's words and the current screen as text. Answer: a chat completion whose message has either `tool_calls` (the app presses/types/waits and sends the next step) or `content` (spoken to the rider; the turn ends).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{model}}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a voice assistant that operates a mobile app on the user's behalf by calling tools.\\n\\nCommon flows:\\n- Book a ride: Home → press \\\"Where would you like to go?\\\" → type the destination into \\\"Where are you going?\\\" → press the matching suggestion → \\\"Confirm Location\\\" → wait_for_screen → pick the vehicle the rider asked for (ask if they did not say) → \\\"Book Ride\\\".\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Book an auto to Majestic\\n\\nCurrent screen:\\nScreen: homeTab_homeScreen (Home stage)\\nVisible text:\\n- Good evening\\nInteractive elements (refer to them by the id in brackets):\\n- [btn_where] button \\\"Where would you like to go?\\\"\\n- [tab_profile] button \\\"Profile\\\"\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"press_element\",\n        \"description\": \"Press a button on the current screen.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"element_id\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"element_id\"\n          ]\n        }\n      }\n    },\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"type_text\",\n        \"description\": \"Replace the text of a text input.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"element_id\": {\n              \"type\": \"string\"\n            },\n            \"text\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"element_id\",\n            \"text\"\n          ]\n        }\n      }\n    },\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"wait_for_screen\",\n        \"description\": \"Wait for the screen to finish loading.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"seconds\": {\n              \"type\": \"number\"\n            }\n          }\n        }\n      }\n    }\n  ],\n  \"tool_choice\": \"auto\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "console.log(pm.info.requestName, pm.response.responseTime + ' ms');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rider didn't name a vehicle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "token",
+                "value": "{{token}}",
+                "description": "The rider's login token (same one the app sends to the rider backend)."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/chat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "One agent step with **{{model}}**. On the ride list without a vehicle named, expect a reply asking which ride, with fares.\n\nBody: an OpenAI chat-completions request (`model`, `messages`, `tools`), exactly what the app sends. The messages carry the rider's words and the current screen as text. Answer: a chat completion whose message has either `tool_calls` (the app presses/types/waits and sends the next step) or `content` (spoken to the rider; the turn ends).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{model}}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a voice assistant that operates a mobile app on the user's behalf by calling tools.\\n\\nCommon flows:\\n- Book a ride: Home → press \\\"Where would you like to go?\\\" → type the destination into \\\"Where are you going?\\\" → press the matching suggestion → \\\"Confirm Location\\\" → wait_for_screen → pick the vehicle the rider asked for (ask if they did not say) → \\\"Book Ride\\\".\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Take me to Majestic\\n\\nCurrent screen:\\nScreen: homeTab_homeScreen (ChooseRide stage)\\nVisible text:\\n- Choose a ride\\nInteractive elements (refer to them by the id in brackets):\\n- [est_auto] button \\\"Auto ₹223 · 3 min\\\"\\n- [est_cab] button \\\"Meter Cab ₹38 · 5 min\\\"\\n- [est_sedan] button \\\"Sedan Premium ₹278 · 7 min\\\"\\n- [btn_book] button \\\"Book Ride\\\"\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"press_element\",\n        \"description\": \"Press a button on the current screen.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"element_id\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"element_id\"\n          ]\n        }\n      }\n    },\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"type_text\",\n        \"description\": \"Replace the text of a text input.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"element_id\": {\n              \"type\": \"string\"\n            },\n            \"text\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"element_id\",\n            \"text\"\n          ]\n        }\n      }\n    },\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"wait_for_screen\",\n        \"description\": \"Wait for the screen to finish loading.\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"seconds\": {\n              \"type\": \"number\"\n            }\n          }\n        }\n      }\n    }\n  ],\n  \"tool_choice\": \"auto\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "console.log(pm.info.requestName, pm.response.responseTime + ' ms');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

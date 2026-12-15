@@ -1,0 +1,151 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "press_element",
+      "description": "Press a button on the current screen. Use long_press only for elements that support it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "The id shown in brackets in the screen context, e.g. \"btn_log_in\"."
+          },
+          "long_press": {
+            "type": "boolean",
+            "description": "Long-press instead of a normal press."
+          }
+        },
+        "required": [
+          "element_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "type_text",
+      "description": "Replace the text of a text input on the current screen. Set submit to true to also submit it (like pressing the keyboard return key).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "The id shown in brackets in the screen context, e.g. \"btn_log_in\"."
+          },
+          "text": {
+            "type": "string",
+            "description": "The full new value of the input."
+          },
+          "submit": {
+            "type": "boolean",
+            "description": "Submit after typing."
+          }
+        },
+        "required": [
+          "element_id",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "toggle_switch",
+      "description": "Turn a switch on the current screen on or off.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "The id shown in brackets in the screen context, e.g. \"btn_log_in\"."
+          },
+          "value": {
+            "type": "boolean",
+            "description": "true = on, false = off."
+          }
+        },
+        "required": [
+          "element_id",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "wait_for_screen",
+      "description": "Wait for the screen to finish loading after an action (search results, prices, a new page) and see it again. Returns as soon as it settles. Use it instead of guessing when what you need is not on screen yet or a spinner is showing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "description": "Longest to wait, 1–10. Default 5."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "scroll",
+      "description": "Scroll a list or page by about one screen to reveal more of it (long lists only include rows near what is visible). Elements marked off-screen do not need this: press them directly.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "down",
+              "up",
+              "right",
+              "left"
+            ],
+            "description": "down/up for vertical lists, right/left for horizontal ones."
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Optional: any element inside the list to scroll. Default: the biggest list on screen."
+          }
+        },
+        "required": [
+          "direction"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_screen_action",
+      "description": "Run one of the \"action\" entries listed in the screen context, with its documented arguments.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "The id shown in brackets in the screen context, e.g. \"btn_log_in\"."
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments for the action, if it takes any."
+          }
+        },
+        "required": [
+          "element_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]
