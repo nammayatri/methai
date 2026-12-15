@@ -11,6 +11,7 @@ export type { AgentModel, ModelToolCall, ModelToolResult, ModelTurn, RunAgentOpt
 export { DEFAULT_STOP_PHRASES, isStopPhrase, OPENING_REQUEST, requestWithAlternatives, screenChangeNote, VoiceAssistant } from './agent/assistant';
 export type { AssistantConfig, AssistantMessage, HeardSpeech, ListenOptions, SpeakOptions, SpeakResult, ConversationMode, SessionStart, AssistantState, AssistantStatus, VoiceIO } from './agent/assistant';
 export { describeEvent } from './agent/session';
+export { DEFAULT_MEMORY_ENTRIES, DEFAULT_MEMORY_WITHIN_MS, describeAction, isFresh, memoryPrompt, remember, type ConversationMemory, type MemoryEntry, type StoredConversation } from './agent/memory';
 export type { AssistantEvent, RealtimeControls, RealtimeEvent, RealtimeSession, RealtimeVoiceModel, SessionEndReason } from './agent/session';
 export { composeTools, confirmBefore, toolTimeout } from './agent/tools';
 export type { ConfirmOptions, RunTool, ToolCall, ToolContext, ToolMiddleware } from './agent/tools';

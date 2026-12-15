@@ -5,6 +5,7 @@ import type { AssistantEvent, RealtimeControls, RealtimeVoiceModel, SessionEndRe
 import { endOfTurnDelay, type EndOfTurnOptions } from '../voice/speech';
 import { composeTools, confirmBefore, type ConfirmOptions, type ToolContext, type ToolMiddleware } from './tools';
 import type { VoiceInterruptions } from '../voice/voiceAudio';
+import { describeAction, isFresh, memoryPrompt, remember, type ConversationMemory, type MemoryEntry } from './memory';
 
 export interface ListenOptions {
   /** Silence (ms) after `transcript` that ends the user's turn: short when it sounds finished. */
@@ -102,7 +103,7 @@ export function isStopPhrase(text: string, phrases: string[] = DEFAULT_STOP_PHRA
 export interface SessionStart {
   /** The screen the user is on (as the model sees it). */
   screen: string;
-  /** True when this session picks up the previous conversation (see `resumeWithinMs`). */
+  /** True when this session picks up the previous conversation (see `resumeWithinMs` and `memory`). */
   resumed: boolean;
 }
 
@@ -150,6 +151,12 @@ export type AssistantConfig = {
    * all) instead of starting over. Default 0: every session starts fresh.
    */
   resumeWithinMs?: number;
+  /**
+   * Keeps the conversation (words and actions, as text) between sessions and app restarts. A
+   * session started within `memory.withinMs` of the last one continues it: the model is given the
+   * earlier conversation and `greeting` sees `resumed: true`.
+   */
+  memory?: ConversationMemory;
   /**
    * Speak text the model sends along with tool calls ("Sure, finding autos…") while it keeps
    * working. Default false: only answers are spoken.
@@ -228,6 +235,8 @@ export class VoiceAssistant {
   /** The model whose history is a clean, finished exchange that a new session can continue. */
   /** The live conversation, and the screen as the model last saw it (to notice the user's own taps). */
   private conversation: { model: AgentModel; endedAt: number; lastScreen: string } | null = null;
+  /** The conversation as `config.memory` keeps it (carried over from a recent session, or this one's). */
+  private memoryEntries: MemoryEntry[] = [];
   private abort: AbortController | null = null;
   private interruptHandler: (() => void) | null = null;
   /** A typed request waiting for the next listening turn, and the turn listening right now. */
@@ -348,6 +357,7 @@ export class VoiceAssistant {
       const started = Date.now();
       const result = await run({ name, input }, ctx);
       this.trace({ type: 'tool', name, input, result, ms: Date.now() - started });
+      this.rememberEntry({ role: 'action', text: describeAction(name, input, result) });
       return result;
     };
   }
@@ -361,6 +371,33 @@ export class VoiceAssistant {
     if (!text.trim()) return;
     if (role === 'assistant') this.trace({ type: 'agent', text: text.trim() });
     this.set({ log: [...this.status.log, { role, text: text.trim() }].slice(-MAX_LOG) });
+    this.rememberEntry({ role, text });
+  }
+
+  /** Adds to the remembered conversation and saves it (failures to save are ignored). */
+  private rememberEntry(entry: MemoryEntry) {
+    const memory = this.config?.memory;
+    if (!memory) return;
+    this.memoryEntries = remember(this.memoryEntries, entry, memory.maxEntries);
+    this.saveMemory(memory);
+  }
+
+  private saveMemory(memory: ConversationMemory) {
+    if (!this.memoryEntries.length) return;
+    Promise.resolve()
+      .then(() => memory.save({ entries: this.memoryEntries, endedAt: Date.now() }))
+      .catch(() => {});
+  }
+
+  /**
+   * Forgets the conversation: the stored one and the one in memory, so the next session starts
+   * fresh. Call it on logout, or when a task is over (a ride completed).
+   */
+  async forgetConversation(): Promise<void> {
+    this.memoryEntries = [];
+    this.conversation = null;
+    if (!this.abort) this.set({ log: [] });
+    await Promise.resolve(this.config?.memory?.clear()).catch(() => {});
   }
 
   /**
@@ -443,12 +480,28 @@ export class VoiceAssistant {
       previous.model === model &&
       Date.now() - previous.endedAt < (config.resumeWithinMs ?? 0);
     if (!resumed) this.conversation = null;
+    // A recent conversation from an earlier session (or before an app restart) to continue.
+    const memory = config.memory;
+    let remembered = false;
+    if (memory && !resumed) {
+      const stored = await Promise.resolve()
+        .then(() => memory.load())
+        .catch(() => null);
+      if (isFresh(stored, Date.now(), memory.withinMs)) {
+        this.memoryEntries = stored.entries.slice(-(memory.maxEntries ?? stored.entries.length));
+        remembered = true;
+      } else {
+        this.memoryEntries = [];
+        if (stored) Promise.resolve(memory.clear()).catch(() => {});
+      }
+    }
+    const systemPrompt = remembered ? [config.systemPrompt, memoryPrompt(this.memoryEntries)].filter(Boolean).join('\n\n') : config.systemPrompt;
     this.sessionId++;
     this.userTurns = 0;
     this.lastUserText = '';
     this.endReason = undefined;
     const runTool = this.toolRunner(config);
-    this.trace({ type: 'session-start', kind: 'realtime' in config ? 'realtime' : 'chat', resumed });
+    this.trace({ type: 'session-start', kind: 'realtime' in config ? 'realtime' : 'chat', resumed: resumed || remembered });
     this.controller.setActive(true);
     this.set({ state: 'greeting', transcript: '', error: undefined, ...(!resumed && { log: [] }) });
     this.interruptHandler = null;
@@ -458,7 +511,7 @@ export class VoiceAssistant {
       const screen = await this.controller.describe();
       const userContext = config.userContext ? await Promise.resolve(config.userContext()).catch(() => undefined) : undefined;
       const greeting =
-        typeof config.greeting === 'function' ? config.greeting({ screen, resumed }) : config.greeting ?? 'How can I help?';
+        typeof config.greeting === 'function' ? config.greeting({ screen, resumed: resumed || remembered }) : config.greeting ?? 'How can I help?';
 
       const conversation = config.conversation ?? 'continuous';
       const stop = (text: string) => isStopPhrase(text, config.stopPhrases);
@@ -467,7 +520,7 @@ export class VoiceAssistant {
         await this.runRealtime(config, config.realtime, {
           greeting: greeting ?? 'How can I help?',
           screen,
-          instructions: buildInstructions(config.app, config.systemPrompt, userContext),
+          instructions: buildInstructions(config.app, systemPrompt, userContext),
           signal,
           runTool,
           stop,
@@ -477,7 +530,7 @@ export class VoiceAssistant {
 
       const { voice } = config;
       const agentModel = config.model;
-      const opts = { signal, maxSteps: config.maxSteps, app: config.app, systemPrompt: config.systemPrompt, userContext, runTool };
+      const opts = { signal, maxSteps: config.maxSteps, app: config.app, systemPrompt, userContext, runTool };
       // The screen captured at the tap goes with the first model call; later ones capture afresh.
       let firstScreen: string | undefined = screen;
       // Continues the conversation when there is a clean one to continue, else starts one. A call
