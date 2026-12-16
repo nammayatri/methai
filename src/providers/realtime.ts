@@ -130,8 +130,11 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
             vad = serverVad;
             return [{ type: 'send', messages: [sessionUpdate()] }];
           }
-          // Cancelling with nothing to cancel, or truncating finished audio, is harmless.
-          return [{ type: 'error', message: message || 'error', fatal: !/cancel|truncat/i.test(`${msg.error?.code ?? ''} ${message}`) }];
+          // Harmless: cancelling with nothing to cancel, truncating finished audio, and asking for a
+          // reply while one is already coming (the user spoke while a tool ran: the model's own turn
+          // detection started the reply first, and that reply answers them).
+          const harmless = /cancel|truncat|already_has_active_response|already in progress/i;
+          return [{ type: 'error', message: message || 'error', fatal: !harmless.test(`${msg.error?.code ?? ''} ${message}`) }];
         }
         default:
           return [];

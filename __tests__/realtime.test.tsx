@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Text, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
-import { floatToPcm16Base64, openAIRealtimeModel, pcm16Base64ToFloat, resample, ScreenContextProvider, type PcmAudioIO } from '../src';
+import { floatToPcm16Base64, openAIRealtimeModel, openAIRealtimeProtocol, pcm16Base64ToFloat, resample, ScreenContextProvider, type PcmAudioIO } from '../src';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -172,4 +172,14 @@ test('speech-to-speech session: greeting, mic, tool call on the live screen, ans
   expect(assistant.getStatus().state).toBe('idle');
   expect(provider.controller.active).toBe(false);
   await act(async () => r.unmount());
+});
+
+test('only real errors end the session: a reply already in progress or nothing to cancel is harmless', () => {
+  const protocol = openAIRealtimeProtocol();
+  const fatal = (code: string, message: string) => (protocol.parse({ type: 'error', error: { code, message } }) as any[])[0].fatal;
+  // The user spoke while a tool ran: the model started a reply itself, then ours was refused.
+  expect(fatal('conversation_already_has_active_response', 'a response is already in progress')).toBe(false);
+  expect(fatal('response_cancel_not_active', 'no response in progress to cancel')).toBe(false);
+  expect(fatal('', 'truncation failed: audio already finished')).toBe(false);
+  expect(fatal('server_error', 'internal error')).toBe(true);
 });
