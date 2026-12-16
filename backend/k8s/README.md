@@ -57,7 +57,6 @@ Build the APK with these in its env file:
 ```
 ASSISTANT_URL=https://voice-assistant.<master-domain>
 ASSISTANT_VOICE=realtime
-ASSISTANT_REALTIME_MODEL=<one of REALTIME_MODELS>
 ```
 
 ## Scaling

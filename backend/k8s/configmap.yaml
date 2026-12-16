@@ -25,6 +25,7 @@ data:
   # Realtime (speech to speech). Every open session holds one of the Grid key's parallel slots (5
   # today), so keep REALTIME_MAX_OPEN x replicas under that limit.
   REALTIME_MODELS: "<model>,<model>" # TODO: the realtime models to allow
+  REALTIME_MANUAL_TURNS: "" # models that leave turn ends to the client (e.g. ming-3); the service ends each turn
   REALTIME_MAX_PER_USER: "1"
   REALTIME_MAX_OPEN: "4"
   REALTIME_MAX_SESSION_SECS: "600"

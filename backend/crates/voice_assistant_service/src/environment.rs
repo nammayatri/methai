@@ -64,6 +64,8 @@ pub struct Realtime {
     pub max_session: Duration,
     /// …or after this long without a frame from the app.
     pub idle: Duration,
+    /// Models that leave the end of the user's turn to the client: the service finds it (api::turns).
+    pub manual_turns: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +131,7 @@ impl Config {
                 max_open: var("REALTIME_MAX_OPEN", "4").parse()?,
                 max_session: Duration::from_secs(var("REALTIME_MAX_SESSION_SECS", "600").parse()?),
                 idle: Duration::from_secs(var("REALTIME_IDLE_SECS", "60").parse()?),
+                manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
             },
         })
     }

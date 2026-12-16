@@ -20,7 +20,8 @@ here.
 
 Every model is on Grid, behind the same OpenAI chat-completions API: the app picks it with `model` in
 the body, and the service passes it to Grid as is, so switching model is a change in the app's settings
-only. `/realtime` opens only the models in `REALTIME_MODELS`. Another provider would go in
+only. `/realtime` always opens the first model in `REALTIME_MODELS` (a `model` from the app is ignored), so
+switching the voice model is a config change with no app release. Another provider would go in
 `providers/llm/<name>.rs`, picked in `providers/llm/mod.rs`.
 
 ## Files
@@ -83,7 +84,8 @@ Settings are read from `.env` (variables already set in the shell win):
 | `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window |
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
 | `GRID_API_KEY` | else `~/.config/grid/key` | without it `/chat` answers 500 "No Grid key" |
-| `REALTIME_MODELS` | – (realtime off) | models `/realtime` may open (comma-separated) |
+| `REALTIME_MODELS` | – (realtime off) | realtime models (comma-separated); `/realtime` uses the first |
+| `REALTIME_MANUAL_TURNS` | – | models that leave the end of the user's turn to the client (e.g. ming-3): the service turns the app's turn detection off and ends each turn itself, from the audio's loudness (`domain/api/turns.rs`) |
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |
 | `REALTIME_MAX_SESSION_SECS` / `REALTIME_IDLE_SECS` | `600` / `60` | a session is closed after this long, or this long without a frame from the app |
