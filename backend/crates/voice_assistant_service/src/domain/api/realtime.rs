@@ -26,7 +26,7 @@ use crate::{
     providers::realtime::{self, Upstream},
 };
 
-use super::turns::ManualTurns;
+use super::{session::add_instructions, turns::ManualTurns};
 
 /// Why a session ended (the log line, and the close reason the app gets).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,9 +59,10 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     };
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(ManualTurns::default);
+    let instructions = rt.instructions.clone();
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let end = relay(socket, upstream, idle, max_session, turns).await;
+        let end = relay(socket, upstream, idle, max_session, turns, &instructions).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
     })
@@ -70,7 +71,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
 /// here and sent to the model.
-async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Duration, mut turns: Option<ManualTurns>) -> End {
+async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Duration, mut turns: Option<ManualTurns>, instructions: &str) -> End {
     let (mut app_tx, mut app_rx) = app.split();
     let (mut model_tx, mut model_rx) = model.split();
     let deadline = Instant::now() + max_session;
@@ -82,14 +83,17 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
             frame = app_rx.next() => {
                 let mut then: Vec<&str> = vec![];
                 let forward = match frame {
-                    Some(Ok(AppMsg::Text(t))) => match turns.as_mut() {
-                        Some(turns) => {
-                            let (text, after) = turns.on_app_text(t.as_str());
-                            then = after;
-                            ModelMsg::Text(text.into())
+                    Some(Ok(AppMsg::Text(t))) => {
+                        let text = add_instructions(t.as_str(), instructions).unwrap_or_else(|| t.as_str().to_string());
+                        match turns.as_mut() {
+                            Some(turns) => {
+                                let (text, after) = turns.on_app_text(&text);
+                                then = after;
+                                ModelMsg::Text(text.into())
+                            }
+                            None => ModelMsg::Text(text.into()),
                         }
-                        None => ModelMsg::Text(t.as_str().into()),
-                    },
+                    }
                     Some(Ok(AppMsg::Binary(b))) => ModelMsg::Binary(b),
                     // Pings keep the session alive (axum answers them).
                     Some(Ok(AppMsg::Ping(_) | AppMsg::Pong(_))) => { last_from_app = Instant::now(); continue; }
@@ -194,6 +198,7 @@ mod tests {
                 max_session: std::time::Duration::from_secs(30),
                 idle: std::time::Duration::from_secs(30),
                 manual_turns: vec![],
+                instructions: String::new(),
             },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;

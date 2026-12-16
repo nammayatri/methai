@@ -85,6 +85,7 @@ Settings are read from `.env` (variables already set in the shell win):
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
 | `GRID_API_KEY` | else `~/.config/grid/key` | without it `/chat` answers 500 "No Grid key" |
 | `REALTIME_MODELS` | – (realtime off) | realtime models (comma-separated); `/realtime` uses the first |
+| `REALTIME_INSTRUCTIONS` | – | added to the end of the app's instructions in every realtime session (e.g. how briefly to speak); tune without an app release |
 | `REALTIME_MANUAL_TURNS` | – | models that leave the end of the user's turn to the client (e.g. ming-3): the service turns the app's turn detection off and ends each turn itself, from the audio's loudness (`domain/api/turns.rs`) |
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |
