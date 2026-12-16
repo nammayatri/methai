@@ -26,7 +26,7 @@ use crate::{
     providers::realtime::{self, Upstream},
 };
 
-use super::turns::{END_OF_TURN, ManualTurns};
+use super::turns::ManualTurns;
 
 /// Why a session ended (the log line, and the close reason the app gets).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,12 +80,12 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
             _ = sleep_until(deadline) => break End::MaxSession,
             _ = sleep_until(last_from_app + idle) => break End::Idle,
             frame = app_rx.next() => {
-                let mut turn_ended = false;
+                let mut then: Vec<&str> = vec![];
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => match turns.as_mut() {
                         Some(turns) => {
-                            let (text, ended) = turns.on_app_text(t.as_str());
-                            turn_ended = ended;
+                            let (text, after) = turns.on_app_text(t.as_str());
+                            then = after;
                             ModelMsg::Text(text.into())
                         }
                         None => ModelMsg::Text(t.as_str().into()),
@@ -97,22 +97,21 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
                 };
                 last_from_app = Instant::now();
                 if model_tx.send(forward).await.is_err() { break End::ModelClosed; }
-                if turn_ended {
-                    let mut sent = true;
-                    for event in END_OF_TURN {
-                        sent = sent && model_tx.send(ModelMsg::Text(event.into())).await.is_ok();
-                    }
-                    if !sent { break End::ModelClosed; }
-                }
+                if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
             }
             frame = model_rx.next() => {
+                let mut then: Vec<&str> = vec![];
                 let forward = match frame {
-                    Some(Ok(ModelMsg::Text(t))) => AppMsg::Text(t.as_str().into()),
+                    Some(Ok(ModelMsg::Text(t))) => {
+                        if let Some(turns) = turns.as_mut() { then = turns.on_model_text(t.as_str()); }
+                        AppMsg::Text(t.as_str().into())
+                    }
                     Some(Ok(ModelMsg::Binary(b))) => AppMsg::Binary(b),
                     Some(Ok(ModelMsg::Ping(_) | ModelMsg::Pong(_) | ModelMsg::Frame(_))) => continue,
                     Some(Ok(ModelMsg::Close(_)) | Err(_)) | None => break End::ModelClosed,
                 };
                 if app_tx.send(forward).await.is_err() { break End::AppClosed; }
+                if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
             }
         }
     };
@@ -128,6 +127,16 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
     let _ = app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() }))).await;
     let _ = app_tx.close().await;
     end
+}
+
+/// Events the service adds for the model (manual turns); false once its socket is gone.
+async fn send_all<S: SinkExt<ModelMsg> + Unpin>(model_tx: &mut S, events: &[&str]) -> bool {
+    for event in events {
+        if model_tx.send(ModelMsg::Text((*event).into())).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

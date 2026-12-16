@@ -15,19 +15,54 @@ const SPEECH_END_MS: u32 = 800;
 /// PCM16 mono at 24 kHz.
 const SAMPLES_PER_MS: usize = 24;
 
-/// Sent to the model when the user's turn ends.
-pub const END_OF_TURN: [&str; 2] = [r#"{"type":"input_audio_buffer.commit"}"#, r#"{"type":"response.create"}"#];
+/// The user's turn is over: their audio becomes a message…
+const COMMIT: &str = r#"{"type":"input_audio_buffer.commit"}"#;
+/// …and the model answers it (one reply at a time, so not while another is running).
+const REPLY: &str = r#"{"type":"response.create"}"#;
 
 #[derive(Default)]
 pub struct ManualTurns {
     talking: bool,
     loud_ms: u32,
     quiet_ms: u32,
+    /// The model is answering (response.created, until its response.done).
+    replying: bool,
+    /// The user's turn ended while it was: ask for the reply once it's done.
+    reply_owed: bool,
 }
 
 impl ManualTurns {
-    /// A text frame from the app: what to send the model, and whether the user's turn just ended.
-    pub fn on_app_text(&mut self, text: &str) -> (String, bool) {
+    /// A text frame from the app: what to send the model, then anything to send after it.
+    pub fn on_app_text(&mut self, text: &str) -> (String, Vec<&'static str>) {
+        let (forward, ended) = self.read_app_text(text);
+        if !ended {
+            return (forward, vec![]);
+        }
+        if self.replying {
+            self.reply_owed = true;
+            return (forward, vec![COMMIT]);
+        }
+        (forward, vec![COMMIT, REPLY])
+    }
+
+    /// A text frame from the model (passed on unchanged): anything to send the model now.
+    pub fn on_model_text(&mut self, text: &str) -> Vec<&'static str> {
+        if text.contains(r#""response.created""#) {
+            self.replying = true;
+        } else if text.contains(r#""response.done""#) {
+            self.replying = false;
+            // A reply that called tools continues after the app sends their results (it asks for
+            // the next reply itself); the owed one waits for a reply that's really over.
+            if self.reply_owed && !text.contains(r#""function_call""#) {
+                self.reply_owed = false;
+                return vec![REPLY];
+            }
+        }
+        vec![]
+    }
+
+    /// The frame to send the model, and whether the user's turn just ended.
+    fn read_app_text(&mut self, text: &str) -> (String, bool) {
         let Ok(mut event) = serde_json::from_str::<Value>(text) else { return (text.to_string(), false) };
         match event.get("type").and_then(Value::as_str) {
             Some("session.update") => {
@@ -102,8 +137,9 @@ mod tests {
         serde_json::json!({ "type": "input_audio_buffer.append", "audio": STANDARD.encode(pcm) }).to_string()
     }
 
+    /// How many turn ends `chunks` of audio at `amplitude` give.
     fn ends(turns: &mut ManualTurns, amplitude: f32, chunks: usize) -> usize {
-        (0..chunks).filter(|_| turns.on_app_text(&append(amplitude)).1).count()
+        (0..chunks).filter(|_| turns.on_app_text(&append(amplitude)).1.contains(&COMMIT)).count()
     }
 
     #[test]
@@ -125,7 +161,7 @@ mod tests {
     fn other_frames_pass_unchanged() {
         let mut turns = ManualTurns::default();
         for text in [r#"{"type":"response.cancel"}"#, "not json", r#"{"type":"input_audio_buffer.append","audio":"%%%"}"#] {
-            assert_eq!(turns.on_app_text(text), (text.to_string(), false));
+            assert_eq!(turns.on_app_text(text), (text.to_string(), vec![]));
         }
     }
 
@@ -140,5 +176,24 @@ mod tests {
         assert_eq!(ends(&mut turns, 0.5, 3), 0);
         assert_eq!(ends(&mut turns, 0.0, 20), 1, "0.8 s of quiet ends it, once");
         assert_eq!(ends(&mut turns, 0.5, 4) + ends(&mut turns, 0.0, 8), 1, "the next turn");
+    }
+
+    #[test]
+    fn a_turn_that_ends_mid_reply_is_answered_after_it() {
+        let mut turns = ManualTurns::default();
+        let talk = |turns: &mut ManualTurns| {
+            (0..4).for_each(|_| assert!(turns.on_app_text(&append(0.5)).1.is_empty()));
+            (0..8).map(|_| turns.on_app_text(&append(0.0)).1).filter(|sent| !sent.is_empty()).collect::<Vec<_>>()
+        };
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT, REPLY]], "no reply running: answered at once");
+
+        assert!(turns.on_model_text(r#"{"type":"response.created"}"#).is_empty());
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT]], "mid-reply: only committed");
+        assert!(turns.on_model_text(r#"{"type":"response.output_audio.delta","delta":"AAAA"}"#).is_empty());
+        let tool_call = r#"{"type":"response.done","response":{"output":[{"type":"function_call","name":"press_element"}]}}"#;
+        assert!(turns.on_model_text(tool_call).is_empty(), "a tool call: the app asks for the next reply");
+        turns.on_model_text(r#"{"type":"response.created"}"#);
+        assert_eq!(turns.on_model_text(r#"{"type":"response.done","response":{"output":[]}}"#), vec![REPLY], "then answered");
+        assert!(turns.on_model_text(r#"{"type":"response.done","response":{"output":[]}}"#).is_empty(), "once");
     }
 }
