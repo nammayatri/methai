@@ -23,6 +23,8 @@ export interface ExecuteOptions {
   settleMs?: number;
   /** Longest to wait for the screen to settle after an action. Default 3000ms. */
   maxSettleMs?: number;
+  /** Longest to wait while an <AIBusy when> section is loading (it may need longer than maxSettleMs). Default 10000ms. */
+  busyMaxMs?: number;
 }
 
 export interface SettleOptions {
@@ -39,6 +41,8 @@ export interface SettleOptions {
    * is loading — it is already done, there's nothing to wait for. Default: wait the full `maxMs`.
    */
   idleGiveUpMs?: number;
+  /** While an <AIBusy when> section is loading, keep waiting up to this long (past maxMs). Default 10000ms. */
+  busyMaxMs?: number;
 }
 
 export interface SettleResult {
@@ -120,16 +124,16 @@ export class ScreenContextController {
     return { ...snapshot, elements };
   }
 
-  private signature(): { sig: string; loading: boolean } {
+  private signature(): { sig: string; loading: boolean; busy: boolean } {
     const s = this.captureSync();
-    return { sig: JSON.stringify([s.screen, s.texts, s.elements]), loading: !!s.loading };
+    return { sig: JSON.stringify([s.screen, s.texts, s.elements]), loading: !!s.loading, busy: !!s.busy?.length };
   }
 
   /**
    * Waits for the screen to stop changing: React re-rendered, navigation finished animating, data
    * that loads after a tap arrived and spinners went away. Resolves early once it is quiet.
    */
-  async waitForSettle({ quietMs = 350, maxMs = 3000, untilChanged = false, spinnerGraceMs = 1500, idleGiveUpMs }: SettleOptions = {}): Promise<SettleResult> {
+  async waitForSettle({ quietMs = 350, maxMs = 3000, untilChanged = false, spinnerGraceMs = 1500, idleGiveUpMs, busyMaxMs = 10000 }: SettleOptions = {}): Promise<SettleResult> {
     const start = Date.now();
     const first = this.signature().sig;
     let last = first;
@@ -138,20 +142,22 @@ export class ScreenContextController {
     for (;;) {
       await sleep(100);
       const now = Date.now();
-      const { sig, loading } = this.signature();
+      const { sig, loading, busy } = this.signature();
       if (sig !== last) {
         last = sig;
         quietSince = now;
       }
       if (sig !== first) changed = true;
-      const spinnerBlocks = loading && now - start < spinnerGraceMs;
-      if (now - quietSince >= quietMs && !spinnerBlocks && (changed || !untilChanged)) {
+      // A bare spinner may never stop (a "searching…" animation), so it only blocks for a while; a
+      // section the app marked busy blocks until it says it's done.
+      const spinnerBlocks = loading && !busy && now - start < spinnerGraceMs;
+      if (now - quietSince >= quietMs && !spinnerBlocks && !busy && (changed || !untilChanged)) {
         return { changed, settled: true, loading, waitedMs: now - start };
       }
       if (idleGiveUpMs !== undefined && !changed && !loading && now - start >= idleGiveUpMs) {
         return { changed, settled: true, loading, waitedMs: now - start };
       }
-      if (now - start >= maxMs) return { changed, settled: false, loading, waitedMs: now - start };
+      if (now - start >= (busy ? Math.max(maxMs, busyMaxMs) : maxMs)) return { changed, settled: false, loading, waitedMs: now - start };
     }
   }
 
@@ -169,7 +175,9 @@ export class ScreenContextController {
       // Submit as a separate step after re-rendering, so onSubmitEditing sees the typed value.
       const typed = await this.execute({ ...action, submit: false }, opts);
       if (!typed.ok) return typed;
-      return this.execute({ type: 'submit', elementId: action.elementId }, opts);
+      const submitted = await this.execute({ type: 'submit', elementId: action.elementId }, opts);
+      // A field with nothing to submit (results show as you type): the typing is what was wanted.
+      return !submitted.ok && submitted.error?.includes('does not support "submit"') ? typed : submitted;
     }
     const { entries } = this.extract();
     const entry = entries.get(action.elementId);
@@ -183,7 +191,7 @@ export class ScreenContextController {
     await nextFrame();
     // Wait for what the action set off (navigation, a request, a spinner) instead of a fixed delay,
     // so the next step sees the result rather than a half-loaded screen.
-    await this.waitForSettle({ quietMs: opts.settleMs ?? 350, maxMs: opts.maxSettleMs ?? 3000 });
+    await this.waitForSettle({ quietMs: opts.settleMs ?? 350, maxMs: opts.maxSettleMs ?? 3000, busyMaxMs: opts.busyMaxMs });
     return result;
   }
 

@@ -1,5 +1,5 @@
 import { runAgent, runAgentFollowUp, type AgentModel, type UserRequest } from './agent';
-import { buildInstructions, SCREEN_TOOLS, type AppContext } from './llm';
+import { AGENT_INSTRUCTIONS, buildInstructions, SCREEN_TOOLS, type AppContext } from './llm';
 import type { ScreenContextController, ToolCallResult } from '../screen/ScreenContextProvider';
 import type { AssistantEvent, RealtimeControls, RealtimeVoiceModel, SessionEndReason } from './session';
 import { endOfTurnDelay, type EndOfTurnOptions } from '../voice/speech';
@@ -495,7 +495,11 @@ export class VoiceAssistant {
         if (stored) Promise.resolve(memory.clear()).catch(() => {});
       }
     }
-    const systemPrompt = remembered ? [config.systemPrompt, memoryPrompt(this.memoryEntries)].filter(Boolean).join('\n\n') : config.systemPrompt;
+    // The earlier conversation goes after the agent rules, never in place of them (an app without
+    // its own systemPrompt gets the default rules either way).
+    const systemPrompt = remembered
+      ? [config.systemPrompt ?? AGENT_INSTRUCTIONS, memoryPrompt(this.memoryEntries)].filter(Boolean).join('\n\n')
+      : config.systemPrompt;
     this.sessionId++;
     this.userTurns = 0;
     this.lastUserText = '';
@@ -699,8 +703,13 @@ export class VoiceAssistant {
       screenCheckedForTurn = this.userTurns;
       const now = await this.controller.describe();
       const note = screenChangeNote(lastScreen, now);
+      const changed = now !== lastScreen;
       lastScreen = now;
-      if (!note || signal.aborted) return;
+      if (signal.aborted) return;
+      // Before the model answers, its instructions show the screen as it is now (it may have moved,
+      // or a fare loaded, since the session opened).
+      if (changed) controls.screen?.(now);
+      if (!note) return;
       const text = `${note}\nScreen now:\n${now}`;
       controls.context?.(text);
       this.trace({ type: 'context', text });

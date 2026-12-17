@@ -63,7 +63,8 @@ function describeElement(el: ScreenElement): string {
 export function formatSnapshot(snapshot: ScreenSnapshot): string {
   const lines: string[] = [];
   lines.push(`Screen: ${snapshot.screen ?? 'unknown'}`);
-  if (snapshot.loading) lines.push('(Still loading: a spinner is showing. Call wait_for_screen before relying on what is listed.)');
+  if (snapshot.busy?.length) lines.push(`(Still loading: ${snapshot.busy.join(', ')}. Call wait_for_screen before relying on what is listed there.)`);
+  else if (snapshot.loading) lines.push('(Still loading: a spinner is showing. Call wait_for_screen before relying on what is listed.)');
   if (snapshot.texts.length) {
     lines.push('Visible text:');
     for (const t of snapshot.texts) lines.push(`- ${t}`);

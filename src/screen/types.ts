@@ -55,6 +55,8 @@ export interface ScreenSnapshot {
   texts: string[];
   /** True when a spinner or busy element is showing: the screen is still loading. */
   loading?: boolean;
+  /** Sections marked loading with <AIBusy when>, by label ("ride options"); waited for after actions. */
+  busy?: string[];
 }
 
 export interface CaptureOptions {

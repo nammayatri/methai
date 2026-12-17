@@ -3,6 +3,7 @@ import { ActivityIndicator, Button, Pressable, Switch, Text, TextInput, Touchabl
 import TestRenderer, { act } from 'react-test-renderer';
 import {
   AIAction,
+  AIBusy,
   AIIgnore,
   AIScreenAction,
   openAITools,
@@ -134,6 +135,8 @@ test('type with submit, custom actions, and errors', async () => {
   expect(await execute({ type: 'type', elementId: 'input_password', text: 'x', submit: true })).toMatchObject({ ok: true });
   expect(await execute({ type: 'run', elementId: 'action_refresh', args: { force: true } })).toMatchObject({ ok: true });
   expect(log).toEqual(['submit', 'refresh:{"force":true}']);
+  // A field with nothing to submit: the typing still counts.
+  expect(await execute({ type: 'type', elementId: 'input_you_example_com', text: 'x@y.co', submit: true })).toMatchObject({ ok: true });
 
   expect((await execute({ type: 'press', elementId: 'promo_banner' })).error).toMatch(/disabled/);
   expect((await execute({ type: 'press', elementId: 'btn_hidden' })).error).toMatch(/No element "btn_hidden"/);
@@ -249,6 +252,68 @@ test('the snapshot says when a spinner is showing', async () => {
   await live(() => controller.execute({ type: 'press', elementId: 'btn_show_prices' }, { maxSettleMs: 0 }));
   expect(controller.captureSync().loading).toBe(true);
   expect(formatSnapshot(controller.captureSync())).toContain('Still loading');
+  await act(async () => renderer.unmount());
+});
+
+function Estimates({ loadMs }: { loadMs: number }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'ready'>('idle');
+  const find = () => {
+    setState('loading');
+    if (Number.isFinite(loadMs)) setTimeout(() => setState('ready'), loadMs);
+  };
+  return (
+    <View>
+      <Button title="Find rides" onPress={find} />
+      <AIBusy when={state === 'loading'} label="ride options">
+        <View>
+          {state === 'loading' && <ActivityIndicator />}
+          {state === 'ready' && <Text>Auto ₹223</Text>}
+        </View>
+      </AIBusy>
+    </View>
+  );
+}
+
+async function mountEstimates(loadMs: number) {
+  let renderer!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <ScreenContextProvider>
+        <Estimates loadMs={loadMs} />
+      </ScreenContextProvider>,
+    );
+  });
+  return { renderer, controller: (renderer.root.findByType(ScreenContextProvider).instance as ScreenContextProvider).controller };
+}
+
+test('an action waits for an <AIBusy> section past the spinner grace and the usual limit', async () => {
+  // 3.5s: longer than a spinner blocks (1.5s) and than an action normally waits (3s).
+  const { renderer, controller } = await mountEstimates(3500);
+  const res = await live(() => controller.executeToolCall('press_element', { element_id: 'btn_find_rides' }, { measure: false }));
+  expect(res.content).toContain('Auto ₹223');
+  expect(res.content).not.toContain('Still loading');
+  await act(async () => renderer.unmount());
+}, 15000);
+
+test('the snapshot names the <AIBusy> sections still loading', async () => {
+  const { renderer, controller } = await mountEstimates(Infinity);
+  expect(controller.captureSync().busy).toBeUndefined();
+  await live(() => controller.execute({ type: 'press', elementId: 'btn_find_rides' }, { maxSettleMs: 0, busyMaxMs: 0 }));
+  const snapshot = controller.captureSync();
+  expect(snapshot.loading).toBe(true);
+  expect(snapshot.busy).toEqual(['ride options']);
+  expect(formatSnapshot(snapshot)).toContain('(Still loading: ride options.');
+  await act(async () => renderer.unmount());
+});
+
+test('a section that never finishes loading stops the wait at busyMaxMs', async () => {
+  const { renderer, controller } = await mountEstimates(Infinity);
+  const started = Date.now();
+  const res = await live(() =>
+    controller.executeToolCall('press_element', { element_id: 'btn_find_rides' }, { measure: false, maxSettleMs: 300, busyMaxMs: 800 }),
+  );
+  expect(Date.now() - started).toBeLessThan(2500);
+  expect(res.content).toContain('Still loading: ride options');
   await act(async () => renderer.unmount());
 });
 

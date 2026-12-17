@@ -66,13 +66,19 @@ export function describeAction(name: string, input: unknown, result?: Pick<ToolC
   return result?.isError ? `${what} (failed)` : what;
 }
 
+/** Lines with numbers (fares, times, distances) are out of date by now, and a model repeats them. */
+const hasNumbers = (text: string): boolean => /\d/.test(text);
+
 /** The remembered conversation as a block for the system prompt; '' when there is nothing. */
 export function memoryPrompt(entries: MemoryEntry[]): string {
   if (!entries.length) return '';
-  const lines = entries.map(e => (e.role === 'user' ? `User: ${e.text}` : e.role === 'assistant' ? `You: ${e.text}` : `(You ${e.text})`));
+  const lines = entries
+    .filter(e => e.role !== 'assistant' || !hasNumbers(e.text))
+    .map(e => (e.role === 'user' ? `User: ${e.text}` : e.role === 'assistant' ? `You: ${e.text}` : `(You ${e.text})`));
   return [
     'Earlier conversation with this user, from a session a few minutes ago. Continue from it when they refer to it ' +
-      '("and the cheaper one", "yes, book it"); the screen may have changed since, so act only on the current screen.',
+      '("and the cheaper one", "yes, book it"); the screen may have changed since, so act only on the current screen. ' +
+      'Fares and options from then are out of date and left out: say fares, places and options only when the current screen lists them.',
     ...lines,
   ].join('\n');
 }
