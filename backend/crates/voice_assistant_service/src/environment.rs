@@ -51,6 +51,26 @@ pub struct Limits {
     pub api: RateLimitOptions,
 }
 
+/// A database URL; it carries a password, so it never goes into a log line.
+#[derive(Clone)]
+pub struct DbUrl(pub String);
+
+impl std::fmt::Debug for DbUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "(set)")
+    }
+}
+
+/// The system prompt from the apps' own databases (prompts.rs): `voice_assistant_prompt` in the rider
+/// app's (atlas_app) and the driver app's (atlas_driver_offer_bpp). Unset = REALTIME_INSTRUCTIONS only.
+#[derive(Clone, Debug)]
+pub struct PromptDb {
+    pub rider_url: Option<DbUrl>,
+    pub driver_url: Option<DbUrl>,
+    /// How long a city's prompt is reused before it is read again.
+    pub cache: Duration,
+}
+
 /// GET /realtime: speech to speech over a WebSocket, relayed to Grid's /realtime.
 #[derive(Clone, Debug)]
 pub struct Realtime {
@@ -66,7 +86,8 @@ pub struct Realtime {
     pub idle: Duration,
     /// Models that leave the end of the user's turn to the client: the service finds it (api::turns).
     pub manual_turns: Vec<String>,
-    /// Added to the end of the app's instructions in every session (e.g. how briefly to speak).
+    /// Added to the end of the app's instructions in every session (e.g. how briefly to speak), when
+    /// the database has no active prompt for the user's city (or isn't set up).
     pub instructions: String,
 }
 
@@ -80,6 +101,7 @@ pub struct Config {
     pub auth_cache: Duration,
     pub limits: Limits,
     pub realtime: Realtime,
+    pub prompts: PromptDb,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -136,6 +158,11 @@ impl Config {
                 instructions: var("REALTIME_INSTRUCTIONS", ""),
                 manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
             },
+            prompts: PromptDb {
+                rider_url: secret("RIDER_DATABASE_URL", "voice-assistant/rider-database-url").map(DbUrl),
+                driver_url: secret("DRIVER_DATABASE_URL", "voice-assistant/driver-database-url").map(DbUrl),
+                cache: Duration::from_secs(var("PROMPT_CACHE_SECS", "60").parse()?),
+            },
         })
     }
 }
@@ -146,4 +173,5 @@ pub struct AppState {
     pub ctx: crate::common::Ctx,
     pub auth: std::sync::Arc<crate::middleware::auth::Auth>,
     pub limits: std::sync::Arc<crate::rate_limit::RateLimits>,
+    pub prompts: std::sync::Arc<crate::prompts::Prompts>,
 }

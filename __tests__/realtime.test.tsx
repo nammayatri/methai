@@ -183,3 +183,13 @@ test('only real errors end the session: a reply already in progress or nothing t
   expect(fatal('', 'truncation failed: audio already finished')).toBe(false);
   expect(fatal('server_error', 'internal error')).toBe(true);
 });
+
+test('a changed screen replaces the one in the instructions, keeping the rules and tools', () => {
+  const protocol = openAIRealtimeProtocol();
+  expect(protocol.screen!('Screen: Search')).toEqual([]); // nothing to update before the session opens
+  protocol.open.messages({ greeting: 'Hi', instructions: 'Be brief.', screen: 'Screen: Home', tools: [], signal: new AbortController().signal } as any);
+  const [update] = protocol.screen!('Screen: Search') as any[];
+  expect(update.type).toBe('session.update');
+  expect(update.session.instructions).toBe('Be brief.\n\nCurrent screen:\nScreen: Search');
+  expect(update.session.tools.map((t: any) => t.name)).toEqual(['end_conversation']);
+});

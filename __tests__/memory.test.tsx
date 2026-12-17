@@ -160,6 +160,9 @@ test('a session soon after the last one continues it: words and actions reach th
   expect(second.instructions).toContain('User: show me autos');
   expect(second.instructions).toContain('(You pressed btn_choose_auto)');
   expect(second.instructions).toContain('You: Auto is 45 rupees. Book it?');
+  // The agent rules stay, before the earlier conversation (they were dropped on resume).
+  expect(second.instructions).toContain('operates a mobile app on the user\'s behalf');
+  expect(second.instructions.indexOf('operates a mobile app')).toBeLessThan(second.instructions.indexOf('Earlier conversation'));
   await act(async () => r.unmount());
 });
 

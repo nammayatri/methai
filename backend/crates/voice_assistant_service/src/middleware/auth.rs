@@ -17,14 +17,17 @@ use crate::{
     environment::{AppState, AuthBackend, AuthMode},
 };
 
-/// Who is asking: a rider's id, or `driver:<id>` for a driver, so rate limits count each separately.
+/// Who is asking: a rider's id, or `driver:<id>` for a driver, so rate limits count each separately;
+/// which app; and their city (merchant operating city), which picks the system prompt.
 #[derive(Clone, Debug)]
 pub struct Rider {
     pub id: String,
+    pub app: App,
+    pub city: Option<String>,
 }
 
 /// Which app sent the request (`x-assistant-app` header); the rider app when absent.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum App {
     Rider,
     Driver,
@@ -35,7 +38,7 @@ impl App {
         if value.is_some_and(|v| v.trim().eq_ignore_ascii_case("driver")) { Self::Driver } else { Self::Rider }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Rider => "rider",
             Self::Driver => "driver",
@@ -53,7 +56,7 @@ impl App {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Check {
-    LoggedIn(String),
+    LoggedIn { id: String, city: Option<String> },
     NotLoggedIn,
 }
 
@@ -66,7 +69,10 @@ fn verdict(app: App, status: u16, body: &str) -> Result<Check, String> {
     let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     match status {
         200 => match json[app.id_field()].as_str() {
-            Some(id) if !id.is_empty() => Ok(Check::LoggedIn(if app == App::Driver { format!("driver:{id}") } else { id.to_string() })),
+            Some(id) if !id.is_empty() => Ok(Check::LoggedIn {
+                id: if app == App::Driver { format!("driver:{id}") } else { id.to_string() },
+                city: json["merchantOperatingCityId"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string),
+            }),
             _ => Err(format!("{} /internal/auth answered 200 without {}", app.name(), app.id_field())),
         },
         401 | 403 => Ok(Check::NotLoggedIn),
@@ -100,7 +106,7 @@ impl Auth {
 
     async fn check(&self, token: &str, app: App) -> Result<Check, StatusCode> {
         if matches!(self.mode, AuthMode::Off) {
-            return Ok(Check::LoggedIn("local".into()));
+            return Ok(Check::LoggedIn { id: "local".into(), city: None });
         }
         let Some(backend) = self.backend(app) else {
             return Ok(Check::NotLoggedIn);
@@ -141,7 +147,7 @@ pub async fn require_rider(State(state): State<AppState>, mut req: Request, next
     };
     let app = App::from_header(req.headers().get("x-assistant-app").and_then(|v| v.to_str().ok()));
     let rider = match state.auth.check(&token, app).await {
-        Ok(Check::LoggedIn(id)) => Rider { id },
+        Ok(Check::LoggedIn { id, city }) => Rider { id, app, city },
         Ok(Check::NotLoggedIn) => {
             return error_json(StatusCode::UNAUTHORIZED, "Not logged in").into_response();
         }
@@ -188,9 +194,11 @@ mod tests {
     #[test]
     fn reads_the_user_id() {
         let ok = r#"{"riderId":"r1","merchantId":"m","merchantOperatingCityId":"c"}"#;
-        assert_eq!(verdict(App::Rider, 200, ok), Ok(Check::LoggedIn("r1".into())));
+        assert_eq!(verdict(App::Rider, 200, ok), Ok(Check::LoggedIn { id: "r1".into(), city: Some("c".into()) }));
         let driver = r#"{"driverId":"d1","merchantId":"m","merchantOperatingCityId":"c","cloudType":null}"#;
-        assert_eq!(verdict(App::Driver, 200, driver), Ok(Check::LoggedIn("driver:d1".into())));
+        assert_eq!(verdict(App::Driver, 200, driver), Ok(Check::LoggedIn { id: "driver:d1".into(), city: Some("c".into()) }));
+        // An answer without the city still logs in; the default prompt is used.
+        assert_eq!(verdict(App::Rider, 200, r#"{"riderId":"r1"}"#), Ok(Check::LoggedIn { id: "r1".into(), city: None }));
         // A rider answer for the driver app (or no id at all) is not a login.
         assert!(verdict(App::Driver, 200, ok).is_err());
         assert!(verdict(App::Rider, 200, "{}").is_err());

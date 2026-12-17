@@ -85,7 +85,9 @@ Settings are read from `.env` (variables already set in the shell win):
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
 | `GRID_API_KEY` | else `~/.config/grid/key` | without it `/chat` answers 500 "No Grid key" |
 | `REALTIME_MODELS` | – (realtime off) | realtime models (comma-separated); `/realtime` uses the first |
-| `REALTIME_INSTRUCTIONS` | – | added to the end of the app's instructions in every realtime session (e.g. how briefly to speak); tune without an app release |
+| `REALTIME_INSTRUCTIONS` | – | added to the end of the app's instructions in every realtime session (e.g. how briefly to speak) when the database has no prompt for the user's city (below); tune without an app release |
+| `RIDER_DATABASE_URL` / `DRIVER_DATABASE_URL` | – | the rider app's (`atlas_app`) and driver app's (`atlas_driver_offer_bpp`) Postgres, read-only: the active `voice_assistant_prompt` row for the user's city (else the default row, no city) is used in place of `REALTIME_INSTRUCTIONS`. Also from `~/.config/voice-assistant/rider-database-url` / `driver-database-url` |
+| `PROMPT_CACHE_SECS` | `60` | how long a city's prompt is reused; an edit in the table reaches new sessions within this |
 | `REALTIME_MANUAL_TURNS` | – | models that leave the end of the user's turn to the client (e.g. ming-3): the service turns the app's turn detection off and ends each turn itself, from the audio's loudness (`domain/api/turns.rs`) |
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |

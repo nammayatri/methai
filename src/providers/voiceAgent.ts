@@ -75,6 +75,8 @@ export interface VoiceAgentProtocol {
   userText?: (text: string) => object[];
   /** A note for the agent without a reply (the screen changed…). */
   context?: (text: string) => object[];
+  /** The live screen changed: refresh the screen in the agent's instructions (no reply). */
+  screen?: (description: string) => object[];
   /** The agent was cut off after the user heard `heardMs` of reply `replyId` (cancel, truncate…). */
   interrupted?: (reply: { replyId?: string; heardMs: number }) => object[];
   /** Sent every `everyMs` so an idle connection stays open. */
@@ -223,6 +225,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
             answered();
           },
           ...(protocol.context && { context: (text: string) => send(...protocol.context!(text)) }),
+          ...(protocol.screen && { screen: (description: string) => send(...protocol.screen!(description)) }),
           ...(protocol.userText && { text: (text: string) => send(...protocol.userText!(text)) }),
         });
 

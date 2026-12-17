@@ -1,5 +1,5 @@
-export { AIAction, AIIgnore, AIScreenAction } from './screen/annotations';
-export type { AIActionProps, AIScreenActionProps } from './screen/annotations';
+export { AIAction, AIBusy, AIIgnore, AIScreenAction } from './screen/annotations';
+export type { AIActionProps, AIBusyProps, AIScreenActionProps } from './screen/annotations';
 export { ScreenContextController, ScreenContextProvider, getScreenContext, useAssistant, useScreenContext } from './screen/ScreenContextProvider';
 export type { ExecuteOptions, ScreenContextEvent, SettleOptions, SettleResult, VoicePhase, ScreenContextProviderProps, ToolCallResult, UseAssistant } from './screen/ScreenContextProvider';
 export { AGENT_INSTRUCTIONS, SCREEN_TOOLS, SCROLL_TOOL, WAIT_TOOL, buildInstructions, formatSnapshot, isScreenTool, openAITools, toolCallToAction } from './agent/llm';
