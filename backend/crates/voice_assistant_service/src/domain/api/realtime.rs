@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message as ModelMsg;
 use crate::{
     common::{error_json, log},
     environment::AppState,
+    events::{SessionStats, Who},
     middleware::auth::Rider,
     providers::realtime::{self, Upstream},
 };
@@ -64,17 +65,22 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
     let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at);
+    let events = s.events.clone();
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions).await;
+        let mut stats = SessionStats::default();
+        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
+        let who = Who { id: &rider.id, app: rider.app.name(), city: rider.city.as_deref() };
+        events.publish(rider.id.clone(), stats.to_event(&who, &model, &format!("{end:?}")));
     })
 }
 
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
 /// here and sent to the model.
+#[allow(clippy::too_many_arguments)]
 async fn relay(
     app: WebSocket,
     model: Upstream,
@@ -82,6 +88,7 @@ async fn relay(
     max_session: Duration,
     mut turns: Option<ManualTurns>,
     instructions: &SessionInstructions,
+    stats: &mut SessionStats,
 ) -> (End, ContextFrom) {
     let mut context = ContextFrom::Unmarked;
     let (mut app_tx, mut app_rx) = app.split();
@@ -97,8 +104,9 @@ async fn relay(
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
                         let text = match instructions.edit(t.as_str()) {
-                            Some((edited, from)) => {
+                            Some((edited, from, version)) => {
                                 context = from;
+                                stats.on_instructions(&format!("{from:?}"), version);
                                 edited
                             }
                             None => t.as_str().to_string(),
@@ -126,12 +134,17 @@ async fn relay(
                 let mut then: Vec<&str> = vec![];
                 let forward = match frame {
                     Some(Ok(ModelMsg::Text(t))) => {
+                        stats.on_model_text(t.as_str());
                         if let Some(turns) = turns.as_mut() { then = turns.on_model_text(t.as_str()); }
                         AppMsg::Text(t.as_str().into())
                     }
                     Some(Ok(ModelMsg::Binary(b))) => AppMsg::Binary(b),
                     Some(Ok(ModelMsg::Ping(_) | ModelMsg::Pong(_) | ModelMsg::Frame(_))) => continue,
-                    Some(Ok(ModelMsg::Close(_)) | Err(_)) | None => break End::ModelClosed,
+                    Some(Ok(ModelMsg::Close(frame))) => {
+                        if let Some(f) = frame { stats.on_model_close(f.code.into(), f.reason.as_str()); }
+                        break End::ModelClosed;
+                    }
+                    Some(Err(_)) | None => break End::ModelClosed,
                 };
                 if app_tx.send(forward).await.is_err() { break End::AppClosed; }
                 if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
@@ -232,6 +245,7 @@ mod tests {
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },
+            events: crate::environment::Events { kafka_brokers: None, topic: "voice-assistant-sessions".into() },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

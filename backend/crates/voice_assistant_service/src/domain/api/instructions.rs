@@ -63,14 +63,18 @@ impl SessionInstructions {
         (place(&marked.render(newer), rules, self.at), from)
     }
 
-    pub fn edit(&self, frame: &str) -> Option<(String, ContextFrom)> {
+    /// The session.update frame with our instructions in place, where its app context came from, and
+    /// the app's version (from its <app-vars>), for the session's event.
+    pub fn edit(&self, frame: &str) -> Option<(String, ContextFrom, Option<String>)> {
         let mut from = ContextFrom::Unmarked;
+        let mut version = None;
         let edited = edit_instructions(frame, |app| {
+            version = Marked::parse(app).app_version().map(str::to_string);
             let (text, f) = self.instructions(app);
             from = f;
             text
         })?;
-        Some((edited, from))
+        Some((edited, from, version))
     }
 }
 
@@ -138,8 +142,9 @@ mod tests {
     fn edits_only_session_updates() {
         let s = session(vec![row(false, Some("Newer."), None, None)]);
         let frame = serde_json::json!({"type": "session.update", "session": {"instructions": app("3.6.0")}}).to_string();
-        let (edited, from) = s.edit(&frame).unwrap();
+        let (edited, from, version) = s.edit(&frame).unwrap();
         assert_eq!(from, ContextFrom::Default);
+        assert_eq!(version.as_deref(), Some("3.6.0"));
         let sent: serde_json::Value = serde_json::from_str(&edited).unwrap();
         assert_eq!(sent["session"]["instructions"], "Agent rules.\nNewer.\nAbout the user: Asha\n\nService rules.");
         assert!(s.edit(r#"{"type":"input_audio_buffer.append","audio":"AAAA"}"#).is_none());

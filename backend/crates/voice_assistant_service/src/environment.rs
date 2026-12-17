@@ -144,6 +144,13 @@ pub struct Config {
     pub limits: Limits,
     pub realtime: Realtime,
     pub prompts: PromptDb,
+    pub events: Events,
+}
+
+#[derive(Clone, Debug)]
+pub struct Events {
+    pub kafka_brokers: Option<String>,
+    pub topic: String,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -211,6 +218,10 @@ impl Config {
                 driver_url: secret("DRIVER_DATABASE_URL", "voice-assistant/driver-database-url").map(DbUrl),
                 cache: Duration::from_secs(var("PROMPT_CACHE_SECS", "60").parse()?),
             },
+            events: Events {
+                kafka_brokers: env::var("KAFKA_BROKERS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+                topic: var("VOICE_SESSIONS_TOPIC", "voice-assistant-sessions"),
+            },
         })
     }
 }
@@ -222,4 +233,5 @@ pub struct AppState {
     pub auth: std::sync::Arc<crate::middleware::auth::Auth>,
     pub limits: std::sync::Arc<crate::rate_limit::RateLimits>,
     pub prompts: std::sync::Arc<crate::prompts::Prompts>,
+    pub events: crate::events::Publisher,
 }

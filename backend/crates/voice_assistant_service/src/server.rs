@@ -13,6 +13,7 @@ use crate::{
     common::Ctx,
     domain::api,
     environment::{AppState, Config},
+    events::Publisher,
     middleware::auth::{self, Auth},
     prompts::Prompts,
     rate_limit::{self, RateLimits},
@@ -22,7 +23,8 @@ pub async fn router(cfg: Arc<Config>, http: reqwest::Client) -> Router {
     let auth = Arc::new(Auth::new(cfg.auth.clone(), http.clone(), cfg.auth_cache));
     let limits = Arc::new(RateLimits::new(&cfg.limits, &cfg.realtime).await);
     let prompts = Arc::new(Prompts::new(&cfg.prompts));
-    let state = AppState { ctx: Ctx { cfg, http }, auth, limits, prompts };
+    let events = Publisher::new(cfg.events.kafka_brokers.as_deref(), &cfg.events.topic);
+    let state = AppState { ctx: Ctx { cfg, http }, auth, limits, prompts, events };
 
     Router::new()
         .route("/chat", post(api::chat::chat))
