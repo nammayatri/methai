@@ -1,0 +1,31 @@
+# Kafka Connect sink: copies the voice-assistant-sessions topic into ClickHouse voice_assistant.sessions.
+# Fill in the cluster's values (the same as its other ClickHouse sinks) before applying; keep the filled
+# copy out of git.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaConnector
+metadata:
+  name: voice-assistant-sessions-clickhouse-connect
+  namespace: <kafka-namespace>
+  labels:
+    strimzi.io/cluster: <kafka-connect-cluster>
+spec:
+  class: com.clickhouse.kafka.connect.ClickHouseSinkConnector
+  tasksMax: 1
+  config:
+    topics: voice-assistant-sessions
+    topic2TableMap: voice-assistant-sessions=sessions
+    hostname: <clickhouse host>
+    port: 8123
+    ssl: false
+    database: voice_assistant
+    username: default
+    password: "<clickhouse password>"
+    exactlyOnce: false
+    jdbcConnectionProperties: "?ssl=false&compress=false&decompress=false"
+    clickhouseSettings: input_format_skip_unknown_fields=1,date_time_input_format=best_effort,enable_http_compression=0
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: false
+    errors.tolerance: all
+    errors.log.enable: true
+    errors.retry.timeout: 60

@@ -4,6 +4,9 @@
 # only CA certificates, no OpenSSL.
 
 FROM rust:1.100-slim-bookworm AS build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake make g++ \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Dependencies first, so a code-only change doesn't rebuild them.
 COPY Cargo.toml Cargo.lock ./

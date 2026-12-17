@@ -1,6 +1,7 @@
 mod common;
 mod domain;
 mod environment;
+mod events;
 mod middleware;
 mod prompts;
 mod providers;
