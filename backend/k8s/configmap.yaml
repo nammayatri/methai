@@ -30,4 +30,7 @@ data:
   REALTIME_MAX_PER_USER: "1"
   REALTIME_MAX_OPEN: "4"
   REALTIME_MAX_SESSION_SECS: "600"
+
+  KAFKA_BROKERS: "<cluster kafka bootstrap>:9092" # TODO
+  VOICE_SESSIONS_TOPIC: "voice-assistant-sessions"
   REALTIME_IDLE_SECS: "60"

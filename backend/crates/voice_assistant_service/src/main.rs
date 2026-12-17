@@ -1,6 +1,7 @@
 mod common;
 mod domain;
 mod environment;
+mod events;
 mod middleware;
 mod providers;
 mod rate_limit;

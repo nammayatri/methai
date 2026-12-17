@@ -40,6 +40,7 @@ crates/voice_assistant_service/
     main.rs              starts the server: reads .env, builds the router, listens
     server.rs            the router: which path goes to which handler, login on all but /health
     environment.rs       settings from env vars (Config), and AppState
+    events.rs            one event per realtime session, sent to Kafka (counts only, no speech)
     common/
       types.rs             Ctx (settings + HTTP client), Failure (an error with its HTTP status)
       utils.rs             the log line
@@ -58,6 +59,7 @@ crates/voice_assistant_service/
       store.rs             Redis / Redis Cluster: one Lua script checks and counts atomically
       open.rs              open realtime sockets per user
       middleware.rs        the axum layer; 429 HITS_LIMIT_EXCEED with Retry-After
+analytics/             Kafka topic, ClickHouse table and the Kafka Connect sink for session events
 bench/                 model benchmark through the service (run.py)
 postman/               Postman collection and the script that builds it
 ```
@@ -90,6 +92,8 @@ Settings are read from `.env` (variables already set in the shell win):
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |
 | `REALTIME_MAX_SESSION_SECS` / `REALTIME_IDLE_SECS` | `600` / `60` | a session is closed after this long, or this long without a frame from the app |
+| `KAFKA_BROKERS` | – (off) | Kafka bootstrap servers for session events (`events.rs`) |
+| `VOICE_SESSIONS_TOPIC` | `voice-assistant-sessions` | the topic for session events |
 
 ## Login check (`src/middleware/auth.rs`)
 
@@ -125,6 +129,26 @@ requests can't both slip through.
 ## Logs
 
 One line per request: `HH:MM:SS (UTC) chat <model> <status> <ms>ms  rider=<id> <tool calls or reply>`.
+
+## Session events (`src/events.rs`, `analytics/`)
+
+When a realtime session ends, one JSON event goes to Kafka (`VOICE_SESSIONS_TOPIC`), and a Kafka
+Connect sink copies it into ClickHouse `voice_assistant.sessions`. Fields: `event_id`, `started_at`
+(unix seconds), `rider_id`, `model`, `end_reason`, `duration_ms`, `first_audio_ms`, `user_turns`,
+`responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`, `pod`.
+Counts and reasons only: no audio, no transcripts. Sending happens in the background; if Kafka is
+down the event is dropped with a log line and the session is unaffected. Without `KAFKA_BROKERS`
+nothing is sent.
+
+Setting it up on a cluster (once):
+1. Topic: `kubectl -n <kafka-namespace> apply -f analytics/kafka-topic.yaml` (Strimzi creates it).
+2. Table: run `analytics/clickhouse.sql` on the ClickHouse the sink writes to.
+3. Sink: a Kafka Connect ClickHouse sink from the topic to `voice_assistant.sessions`.
+4. Service: set `KAFKA_BROKERS` in the configmap and restart.
+
+Check the topic directly (sandbox):
+`kubectl -n <kafka-namespace> exec <kafka-broker-pod> -c kafka -- bin/kafka-console-consumer.sh
+--bootstrap-server localhost:9092 --topic voice-assistant-sessions --from-beginning`
 
 ## Realtime (`GET /realtime`)
 

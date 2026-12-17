@@ -80,6 +80,13 @@ pub struct Config {
     pub auth_cache: Duration,
     pub limits: Limits,
     pub realtime: Realtime,
+    pub events: Events,
+}
+
+#[derive(Clone, Debug)]
+pub struct Events {
+    pub kafka_brokers: Option<String>,
+    pub topic: String,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -136,6 +143,10 @@ impl Config {
                 instructions: var("REALTIME_INSTRUCTIONS", ""),
                 manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
             },
+            events: Events {
+                kafka_brokers: env::var("KAFKA_BROKERS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+                topic: var("VOICE_SESSIONS_TOPIC", "voice-assistant-sessions"),
+            },
         })
     }
 }
@@ -146,4 +157,5 @@ pub struct AppState {
     pub ctx: crate::common::Ctx,
     pub auth: std::sync::Arc<crate::middleware::auth::Auth>,
     pub limits: std::sync::Arc<crate::rate_limit::RateLimits>,
+    pub events: crate::events::Publisher,
 }

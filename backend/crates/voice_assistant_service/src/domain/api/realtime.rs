@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message as ModelMsg;
 use crate::{
     common::{error_json, log},
     environment::AppState,
+    events::SessionStats,
     middleware::auth::Rider,
     providers::realtime::{self, Upstream},
 };
@@ -60,18 +61,30 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(ManualTurns::default);
     let instructions = rt.instructions.clone();
+    let events = s.events.clone();
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let end = relay(socket, upstream, idle, max_session, turns, &instructions).await;
+        let mut stats = SessionStats::default();
+        let end = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
+        events.publish(rider.id.clone(), stats.to_event(&rider.id, &model, &format!("{end:?}")));
     })
 }
 
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
 /// here and sent to the model.
-async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Duration, mut turns: Option<ManualTurns>, instructions: &str) -> End {
+#[allow(clippy::too_many_arguments)]
+async fn relay(
+    app: WebSocket,
+    model: Upstream,
+    idle: Duration,
+    max_session: Duration,
+    mut turns: Option<ManualTurns>,
+    instructions: &str,
+    stats: &mut SessionStats,
+) -> End {
     let (mut app_tx, mut app_rx) = app.split();
     let (mut model_tx, mut model_rx) = model.split();
     let deadline = Instant::now() + max_session;
@@ -107,12 +120,17 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
                 let mut then: Vec<&str> = vec![];
                 let forward = match frame {
                     Some(Ok(ModelMsg::Text(t))) => {
+                        stats.on_model_text(t.as_str());
                         if let Some(turns) = turns.as_mut() { then = turns.on_model_text(t.as_str()); }
                         AppMsg::Text(t.as_str().into())
                     }
                     Some(Ok(ModelMsg::Binary(b))) => AppMsg::Binary(b),
                     Some(Ok(ModelMsg::Ping(_) | ModelMsg::Pong(_) | ModelMsg::Frame(_))) => continue,
-                    Some(Ok(ModelMsg::Close(_)) | Err(_)) | None => break End::ModelClosed,
+                    Some(Ok(ModelMsg::Close(frame))) => {
+                        if let Some(f) = frame { stats.on_model_close(f.code.into(), f.reason.as_str()); }
+                        break End::ModelClosed;
+                    }
+                    Some(Err(_)) | None => break End::ModelClosed,
                 };
                 if app_tx.send(forward).await.is_err() { break End::AppClosed; }
                 if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
@@ -200,6 +218,7 @@ mod tests {
                 manual_turns: vec![],
                 instructions: String::new(),
             },
+            events: crate::environment::Events { kafka_brokers: None, topic: "voice-assistant-sessions".into() },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
