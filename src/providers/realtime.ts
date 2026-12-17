@@ -147,6 +147,13 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
       { type: 'response.create' },
     ],
     context: text => [{ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text }] } }],
+    // The instructions carry the screen as it was when the session opened; models weigh them over
+    // notes added later, so keep them current.
+    screen: description => {
+      if (!setup) return [];
+      setup = { ...setup, screen: description };
+      return [sessionUpdate()];
+    },
     // The model learns how much of its answer was heard (otherwise it thinks all of it was).
     interrupted: ({ replyId, heardMs }) => [
       { type: 'response.cancel' },

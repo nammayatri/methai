@@ -1,5 +1,5 @@
 import { ActivityIndicator, StyleSheet, Switch, TextInput } from 'react-native';
-import { AIAction, AIIgnore, AIScreenAction } from './annotations';
+import { AIAction, AIBusy, AIIgnore, AIScreenAction } from './annotations';
 import { displayNameOf, Fiber, FiberTag } from './fiber';
 import type { ActionType, CaptureOptions, ElementKind, ScreenElement, ScreenSnapshot } from './types';
 
@@ -62,6 +62,8 @@ interface WalkState {
   route?: { name: string; depth: number };
   /** A spinner or busy element is on screen. */
   loading?: boolean;
+  /** Labels of <AIBusy when> sections that are loading. */
+  busy: string[];
 }
 
 const isFn = (v: unknown): v is Function => typeof v === 'function';
@@ -195,6 +197,11 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
   if (isHidden(fiber)) return;
   const t = fiber.elementType;
   if (t === AIIgnore) return;
+  if (t === AIBusy && fiber.memoizedProps?.when === true) {
+    // Still walked: what has loaded so far is listed, marked as not final.
+    state.loading = true;
+    state.busy.push(str(fiber.memoizedProps?.label) ?? 'part of the screen');
+  }
 
   if (!state.loading && isLoadingIndicator(fiber)) state.loading = true;
 
@@ -364,7 +371,7 @@ function toElement(d: Draft, maxLen: number): ScreenElement {
 export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreenName?: () => string | undefined): Extraction {
   const maxLen = opts.maxTextLength ?? 200;
   const maxTexts = opts.maxTexts ?? 80;
-  const state: WalkState = { drafts: [], texts: [], annotations: [] };
+  const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [] };
   if (root) walk(root.child, state, null, false, 0);
 
   const entries = new Map<string, ElementEntry>();
@@ -401,5 +408,8 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
     screen = state.route?.name;
   }
 
-  return { snapshot: { screen, capturedAt: Date.now(), elements, texts, ...(state.loading && { loading: true }) }, entries };
+  return {
+    snapshot: { screen, capturedAt: Date.now(), elements, texts, ...(state.loading && { loading: true }), ...(state.busy.length && { busy: state.busy }) },
+    entries,
+  };
 }
