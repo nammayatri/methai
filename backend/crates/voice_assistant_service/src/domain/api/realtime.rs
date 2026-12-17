@@ -59,7 +59,8 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     };
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(ManualTurns::default);
-    let instructions = rt.instructions.clone();
+    // The user's city's prompt from the app's database, else the service's own rules.
+    let instructions = s.prompts.instructions(rider.app, rider.city.as_deref()).await.unwrap_or_else(|| rt.instructions.clone());
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
         let end = relay(socket, upstream, idle, max_session, turns, &instructions).await;
@@ -154,7 +155,7 @@ mod tests {
         tungstenite::{Message, client::IntoClientRequest, handshake::server},
     };
 
-    use crate::environment::{AuthMode, Config, Limits, RateLimitOptions, Realtime};
+    use crate::environment::{AuthMode, Config, Limits, PromptDb, RateLimitOptions, Realtime};
 
     /// A stand-in for Grid: checks the key, echoes text frames, sends one binary frame on "audio".
     async fn fake_grid() -> (String, tokio::sync::oneshot::Receiver<()>) {
@@ -200,6 +201,7 @@ mod tests {
                 manual_turns: vec![],
                 instructions: String::new(),
             },
+            prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
