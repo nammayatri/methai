@@ -136,7 +136,12 @@ export interface AppContext {
   flows?: AppFlow[];
   /** Extra rules, tone, domain terms, things to never do… */
   instructions?: string;
+  /** Placeholder values and appVersion, for a server-side app context. */
+  vars?: Record<string, string>;
 }
+
+/** Marks the app description so the voice service can swap it. */
+export const APP_CONTEXT_TAGS = { vars: ['<app-vars>', '</app-vars>'], context: ['<app-context>', '</app-context>'] } as const;
 
 /** Builds the system prompt: base agent rules plus the app description. */
 export function buildInstructions(app?: AppContext, base: string = AGENT_INSTRUCTIONS, userContext?: string): string {
@@ -144,7 +149,8 @@ export function buildInstructions(app?: AppContext, base: string = AGENT_INSTRUC
     ? `\n\nAbout the user (use it to understand what they mean, and to fix names the speech recognizer misheard):\n${userContext.trim()}`
     : '';
   if (!app) return base + user;
-  const parts = [base, '', `About the app${app.name ? `: ${app.name}` : ''}`];
+  const vars = app.vars && Object.keys(app.vars).length ? `${APP_CONTEXT_TAGS.vars[0]}${JSON.stringify(app.vars)}${APP_CONTEXT_TAGS.vars[1]}\n` : '';
+  const parts = [`About the app${app.name ? `: ${app.name}` : ''}`];
   if (app.description) parts.push(app.description.trim());
   if (app.screens?.length) {
     parts.push('', 'Screens:');
@@ -158,7 +164,8 @@ export function buildInstructions(app?: AppContext, base: string = AGENT_INSTRUC
   }
   if (app.instructions) parts.push('', app.instructions.trim());
   parts.push('', 'The screen description in each message is the source of truth for what is visible right now; use the app notes above to plan how to get where the user wants.');
-  return parts.join('\n') + user;
+  const [open, close] = APP_CONTEXT_TAGS.context;
+  return `${base}\n\n${vars}${open}\n${parts.join('\n')}\n${close}${user}`;
 }
 
 export const WAIT_TOOL = 'wait_for_screen';
