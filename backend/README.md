@@ -89,6 +89,9 @@ Settings are read from `.env` (variables already set in the shell win):
 | `RIDER_DATABASE_URL` / `DRIVER_DATABASE_URL` | – | the rider app's (`atlas_app`) and driver app's (`atlas_driver_offer_bpp`) Postgres, read-only: the active `voice_assistant_prompt` row for the user's city (else the default row, no city) is used in place of `REALTIME_INSTRUCTIONS`. Also from `~/.config/voice-assistant/rider-database-url` / `driver-database-url` |
 | `PROMPT_CACHE_SECS` | `60` | how long a city's prompt is reused; an edit in the table reaches new sessions within this |
 | `REALTIME_MANUAL_TURNS` | – | models that leave the end of the user's turn to the client (e.g. ming-3): the service turns the app's turn detection off and ends each turn itself, from the audio's loudness (`domain/api/turns.rs`) |
+| `REALTIME_SPEECH_LEVEL` | 0.15 | manual turns: mic loudness (0–1, as the apps measure it) that counts as talking |
+| `REALTIME_SPEECH_START_MS` | 300 | manual turns: loud this long in a row and the user is talking (the app is told: `speech_started`) |
+| `REALTIME_SPEECH_END_MS` | 800 | manual turns: then quiet this long and their turn is over (`speech_stopped`, then the reply) |
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |
 | `REALTIME_MAX_SESSION_SECS` / `REALTIME_IDLE_SECS` | `600` / `60` | a session is closed after this long, or this long without a frame from the app |
