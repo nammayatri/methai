@@ -26,7 +26,10 @@ use crate::{
     providers::realtime::{self, Upstream},
 };
 
-use super::{session::add_instructions, turns::ManualTurns};
+use super::{
+    session::{InstructionsAt, add_instructions},
+    turns::ManualTurns,
+};
 
 /// Why a session ended (the log line, and the close reason the app gets).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,13 +60,13 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
             return f.into_response();
         }
     };
-    let (idle, max_session) = (rt.idle, rt.max_session);
+    let (idle, max_session, at) = (rt.idle, rt.max_session, rt.instructions_at);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     // The user's city's prompt from the app's database, else the service's own rules.
     let instructions = s.prompts.instructions(rider.app, rider.city.as_deref()).await.unwrap_or_else(|| rt.instructions.clone());
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let end = relay(socket, upstream, idle, max_session, turns, &instructions).await;
+        let end = relay(socket, upstream, idle, max_session, turns, &instructions, at).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
     })
@@ -72,7 +75,15 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
 /// here and sent to the model.
-async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Duration, mut turns: Option<ManualTurns>, instructions: &str) -> End {
+async fn relay(
+    app: WebSocket,
+    model: Upstream,
+    idle: Duration,
+    max_session: Duration,
+    mut turns: Option<ManualTurns>,
+    instructions: &str,
+    at: InstructionsAt,
+) -> End {
     let (mut app_tx, mut app_rx) = app.split();
     let (mut model_tx, mut model_rx) = model.split();
     let deadline = Instant::now() + max_session;
@@ -85,7 +96,7 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
                 let (mut then, mut tell_app): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
-                        let text = add_instructions(t.as_str(), instructions).unwrap_or_else(|| t.as_str().to_string());
+                        let text = add_instructions(t.as_str(), instructions, at).unwrap_or_else(|| t.as_str().to_string());
                         match turns.as_mut() {
                             Some(turns) => {
                                 let sent = turns.on_app_text(&text);
@@ -211,6 +222,7 @@ mod tests {
                 idle: std::time::Duration::from_secs(30),
                 manual_turns: vec![],
                 turns: Default::default(),
+                instructions_at: Default::default(),
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },
