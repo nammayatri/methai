@@ -3,7 +3,12 @@ import { voiceAgentModel, type VoiceAgentOptions, type VoiceAgentProtocol, type 
 
 /** Streaming mic + speaker at 24 kHz mono PCM16 (base64), e.g. example/pcm-audio.ts. */
 export interface PcmAudioIO {
-  startCapture(onChunk: (pcm16Base64: string) => void): Promise<void>;
+  /**
+   * Streams the mic. `voice`, when the platform has a voice activity detector (e.g. Silero VAD), is
+   * how likely the chunk holds a human voice (0..1); it then decides speech and interruptions instead
+   * of loudness alone. Leave it out (or pass a negative number) when there's no detector.
+   */
+  startCapture(onChunk: (pcm16Base64: string, voice?: number) => void): Promise<void>;
   stopCapture(): Promise<void>;
   /** Queue a chunk for gapless playback. */
   play(pcm16Base64: string): void;

@@ -1,5 +1,5 @@
 // Mic and speaker plumbing shared by the voice transports: the echo-aware barge-in, the playback
-// clock and speech detection from loudness.
+// clock and speech detection (from a voice detector when the platform has one, else loudness).
 import { floatToPcm16Base64, pcm16Base64ToFloat, pcmLevel } from './pcm';
 import type { PcmAudioIO } from '../providers/realtime';
 
@@ -13,6 +13,15 @@ const ECHO_TAIL_MS = 300;
 const HELD_MS = 1500;
 /** The user's voice must be this much louder than the agent's echo usually is. */
 const BARGE_IN_LOUDNESS = 2.5;
+/**
+ * With a voice detector (PcmAudioIO passes `voice`): a chunk this likely to be a human voice counts as
+ * speech, for this many chunks in a row, when at least this loud. Quieter than SPEECH_LEVEL, since
+ * the detector already tells a voice from horns, engines and music; the loudness test against the
+ * agent's echo stays for interruptions, as its echo is a voice too.
+ */
+const VOICE_PROBABILITY = 0.5;
+const VOICE_CHUNKS = 2;
+const VOICE_LEVEL = 0.15;
 
 /**
  * How the user can cut the agent off by talking:
@@ -28,7 +37,7 @@ export interface VoiceAudioOptions {
   /** A getter is read on every mic chunk, so the user's choice applies at once. */
   voiceInterruptions: VoiceInterruptions | (() => VoiceInterruptions);
   onMicLevel?: (level: number) => void;
-  /** The user is talking (sustained loudness), before any transcript exists. */
+  /** The user is talking (a sustained voice, or loudness without a detector), before any transcript exists. */
   onSpeech?: () => void;
   /** The user talked over the agent ('smart'): its voice has been stopped. */
   onBargeIn?: () => void;
@@ -87,9 +96,12 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
       if (capturing) return;
       capturing = true;
       send = sendChunk;
-      await audio.startCapture(chunk => {
+      await audio.startCapture((chunk, voice) => {
         if (closed) return;
         const level = pcmLevel(chunk);
+        const detected = voice !== undefined && voice >= 0;
+        const talking = detected ? voice >= VOICE_PROBABILITY && level >= VOICE_LEVEL : level >= SPEECH_LEVEL;
+        const needed = detected ? VOICE_CHUNKS : SPEECH_CHUNKS;
         if (speaking() && mode() !== 'raw') {
           // Held back so the agent never hears itself; silence keeps its stream in time.
           sendChunk(floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length)));
@@ -98,7 +110,7 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
           if (held.length > HELD_MS / 100) held.shift();
           // Louder than its echo could be, for a moment: the user is talking over it.
           const expected = echoRatio * agentLevel;
-          if (echoSamples >= 10 && level >= SPEECH_LEVEL && level > expected * BARGE_IN_LOUDNESS) loudChunks++;
+          if (echoSamples >= 10 && talking && level > expected * BARGE_IN_LOUDNESS) loudChunks++;
           else {
             loudChunks = 0;
             if (agentLevel > 0.05) {
@@ -106,14 +118,14 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
               echoSamples = Math.min(echoSamples + 1, 50);
             }
           }
-          if (loudChunks >= SPEECH_CHUNKS) bargeIn();
+          if (loudChunks >= needed) bargeIn();
           return;
         }
         held = [];
         sendChunk(chunk);
         opts.onMicLevel?.(level);
-        loudChunks = level >= SPEECH_LEVEL ? loudChunks + 1 : 0;
-        if (loudChunks === SPEECH_CHUNKS) opts.onSpeech?.();
+        loudChunks = talking ? loudChunks + 1 : 0;
+        if (loudChunks === needed) opts.onSpeech?.();
       });
     },
 
