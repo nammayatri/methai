@@ -27,6 +27,7 @@ use crate::{
 };
 
 use super::{
+    lean::lean_frame,
     session::{InstructionsAt, add_instructions},
     turns::ManualTurns,
 };
@@ -61,12 +62,14 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         }
     };
     let (idle, max_session, at) = (rt.idle, rt.max_session, rt.instructions_at);
+    // A lean context (short app notes, small screens) for models that lose track of a long one.
+    let lean = rt.lean_models.contains(&model).then(|| rt.lean_app_notes.clone());
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     // The user's city's prompt from the app's database, else the service's own rules.
     let instructions = s.prompts.instructions(rider.app, rider.city.as_deref()).await.unwrap_or_else(|| rt.instructions.clone());
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let end = relay(socket, upstream, idle, max_session, turns, &instructions, at).await;
+        let end = relay(socket, upstream, idle, max_session, turns, &instructions, at, lean.as_deref()).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
     })
@@ -74,7 +77,8 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
 
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
-/// here and sent to the model.
+/// here and sent to the model. With `lean` (its short app notes), what the app sends is made lean.
+#[allow(clippy::too_many_arguments)]
 async fn relay(
     app: WebSocket,
     model: Upstream,
@@ -83,6 +87,7 @@ async fn relay(
     mut turns: Option<ManualTurns>,
     instructions: &str,
     at: InstructionsAt,
+    lean: Option<&str>,
 ) -> End {
     let (mut app_tx, mut app_rx) = app.split();
     let (mut model_tx, mut model_rx) = model.split();
@@ -96,7 +101,8 @@ async fn relay(
                 let (mut then, mut tell_app): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
-                        let text = add_instructions(t.as_str(), instructions, at).unwrap_or_else(|| t.as_str().to_string());
+                        let text = match lean { Some(notes) => lean_frame(t.as_str(), notes), None => None }.unwrap_or_else(|| t.as_str().to_string());
+                        let text = add_instructions(&text, instructions, at).unwrap_or(text);
                         match turns.as_mut() {
                             Some(turns) => {
                                 let sent = turns.on_app_text(&text);
@@ -223,6 +229,8 @@ mod tests {
                 manual_turns: vec![],
                 turns: Default::default(),
                 instructions_at: Default::default(),
+                lean_models: vec![],
+                lean_app_notes: String::new(),
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },

@@ -93,6 +93,11 @@ pub struct Realtime {
     pub instructions: String,
     /// Where they go in the app's instructions.
     pub instructions_at: InstructionsAt,
+    /// Models given a lean context (api::lean): short app notes instead of the app's description, and
+    /// small screens.
+    pub lean_models: Vec<String>,
+    /// The short app notes for them.
+    pub lean_app_notes: String,
 }
 
 /// Where our rules go in the app's instructions (REALTIME_INSTRUCTIONS_AT: end, start or both).
@@ -199,6 +204,8 @@ impl Config {
                 idle: Duration::from_secs(var("REALTIME_IDLE_SECS", "60").parse()?),
                 instructions: var("REALTIME_INSTRUCTIONS", ""),
                 instructions_at: var("REALTIME_INSTRUCTIONS_AT", "end").parse().map_err(anyhow::Error::msg)?,
+                lean_models: var("REALTIME_LEAN_MODELS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
+                lean_app_notes: var("REALTIME_LEAN_APP_NOTES", ""),
                 manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
                 turns: TurnSettings {
                     speech_level: var("REALTIME_SPEECH_LEVEL", "0.15").parse()?,
