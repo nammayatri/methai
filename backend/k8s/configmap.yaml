@@ -26,6 +26,7 @@ data:
   # today), so keep REALTIME_MAX_OPEN x replicas under that limit.
   REALTIME_MODELS: "<model>,<model>" # TODO: the realtime models to allow
   REALTIME_INSTRUCTIONS: "" # added to the end of the app's instructions (e.g. how briefly to speak)
+  REALTIME_INSTRUCTIONS_AT: "end" # end, start or both: where those rules go in the app's instructions
   REALTIME_MANUAL_TURNS: "" # models that leave turn ends to the client (e.g. ming-3); the service ends each turn
   REALTIME_SPEECH_LEVEL: "0.15" # manual turns: loudness that counts as talking (0-1)
   REALTIME_SPEECH_START_MS: "300"
