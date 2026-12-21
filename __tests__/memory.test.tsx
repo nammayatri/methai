@@ -54,8 +54,18 @@ describe('memory helpers', () => {
       { role: 'action', text: 'pressed btn_auto' },
       { role: 'assistant', text: 'Auto is 45 rupees. Book it?' },
     ]);
-    expect(text.split('\n').slice(1)).toEqual(['User: book an auto to Majestic', '(You pressed btn_auto)', 'You: Auto is 45 rupees. Book it?']);
+    expect(text.split('\n').slice(1)).toEqual(['User: book an auto to Majestic', '(You pressed btn_auto)', 'You: Auto is … rupees. Book it?']);
     expect(text).toMatch(/act only on the current screen/);
+    expect(text).toMatch(/fares and ride options are out of date/);
+  });
+
+  test('memoryPrompt: old fares are blanked, the rider\'s own words are kept', () => {
+    const text = memoryPrompt([
+      { role: 'user', text: 'take me to 5th block' },
+      { role: 'assistant', text: 'Which ride: Meter Cab 38, Auto 148 or Sedan 1,185 rupees?' },
+    ]);
+    expect(text).toContain('User: take me to 5th block');
+    expect(text).toContain('You: Which ride: Meter Cab …, Auto … or Sedan … rupees?');
   });
 });
 
@@ -159,7 +169,7 @@ test('a session soon after the last one continues it: words and actions reach th
   expect(second.instructions).toMatch(/Earlier conversation/);
   expect(second.instructions).toContain('User: show me autos');
   expect(second.instructions).toContain('(You pressed btn_choose_auto)');
-  expect(second.instructions).toContain('You: Auto is 45 rupees. Book it?');
+  expect(second.instructions).toContain('You: Auto is … rupees. Book it?');
   // The agent rules stay, before the earlier conversation (they were dropped on resume).
   expect(second.instructions).toContain('operates a mobile app on the user\'s behalf');
   expect(second.instructions.indexOf('operates a mobile app')).toBeLessThan(second.instructions.indexOf('Earlier conversation'));

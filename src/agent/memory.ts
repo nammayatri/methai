@@ -66,13 +66,19 @@ export function describeAction(name: string, input: unknown, result?: Pick<ToolC
   return result?.isError ? `${what} (failed)` : what;
 }
 
+/** What the assistant said, with its numbers (fares, times) blanked: they are out of date by now. */
+const withoutNumbers = (text: string): string => text.replace(/\d+(?:[.,]\d+)*/g, '…');
+
 /** The remembered conversation as a block for the system prompt; '' when there is nothing. */
 export function memoryPrompt(entries: MemoryEntry[]): string {
   if (!entries.length) return '';
-  const lines = entries.map(e => (e.role === 'user' ? `User: ${e.text}` : e.role === 'assistant' ? `You: ${e.text}` : `(You ${e.text})`));
+  const lines = entries.map(e =>
+    e.role === 'user' ? `User: ${e.text}` : e.role === 'assistant' ? `You: ${withoutNumbers(e.text)}` : `(You ${e.text})`,
+  );
   return [
     'Earlier conversation with this user, from a session a few minutes ago. Continue from it when they refer to it ' +
-      '("and the cheaper one", "yes, book it"); the screen may have changed since, so act only on the current screen.',
+      '("and the cheaper one", "yes, book it"); the screen may have changed since, so act only on the current screen. ' +
+      'Its fares and ride options are out of date (blanked as …): never repeat them; say fares only when the current screen lists them.',
     ...lines,
   ].join('\n');
 }
