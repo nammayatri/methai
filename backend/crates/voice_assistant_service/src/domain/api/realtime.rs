@@ -27,6 +27,7 @@ use crate::{
 };
 
 use super::{
+    audio_debug::AudioDebug,
     instructions::{ContextFrom, SessionInstructions},
     turns::ManualTurns,
 };
@@ -66,7 +67,9 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at);
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions).await;
+        let mut debug = AudioDebug::new(&rider.id);
+        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut debug).await;
+        debug.finish();
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
     })
@@ -82,6 +85,7 @@ async fn relay(
     max_session: Duration,
     mut turns: Option<ManualTurns>,
     instructions: &SessionInstructions,
+    debug: &mut AudioDebug,
 ) -> (End, ContextFrom) {
     let mut context = ContextFrom::Unmarked;
     let (mut app_tx, mut app_rx) = app.split();
@@ -103,6 +107,7 @@ async fn relay(
                             }
                             None => t.as_str().to_string(),
                         };
+                        debug.on_app(&text);
                         match turns.as_mut() {
                             Some(turns) => {
                                 let sent = turns.on_app_text(&text);
@@ -112,7 +117,7 @@ async fn relay(
                             None => ModelMsg::Text(text.into()),
                         }
                     }
-                    Some(Ok(AppMsg::Binary(b))) => ModelMsg::Binary(b),
+                    Some(Ok(AppMsg::Binary(b))) => { log(&format!("audio-debug app→ binary frame {} bytes", b.len())); ModelMsg::Binary(b) }
                     // Pings keep the session alive (axum answers them).
                     Some(Ok(AppMsg::Ping(_) | AppMsg::Pong(_))) => { last_from_app = Instant::now(); continue; }
                     Some(Ok(AppMsg::Close(_)) | Err(_)) | None => break End::AppClosed,
@@ -126,6 +131,7 @@ async fn relay(
                 let mut then: Vec<&str> = vec![];
                 let forward = match frame {
                     Some(Ok(ModelMsg::Text(t))) => {
+                        debug.on_model(t.as_str());
                         if let Some(turns) = turns.as_mut() { then = turns.on_model_text(t.as_str()); }
                         AppMsg::Text(t.as_str().into())
                     }

@@ -1,4 +1,5 @@
 pub mod app_context;
+pub mod audio_debug;
 pub mod chat;
 pub mod health;
 pub mod instructions;
