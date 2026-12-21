@@ -427,3 +427,14 @@ test('a cut-off answer is trimmed in the model history to what was heard', async
   expect(listenOptions[0].endOfTurnDelay('add two apples please now')).toBe(650);
   await act(async () => renderer.unmount());
 });
+
+test('the app description goes between tags a relay can swap, with the values for its placeholders', () => {
+  const text = buildInstructions({ name: 'FreshCart', description: 'Groceries.', vars: { appName: 'FreshCart', appVersion: '2.1.0' } }, 'Base.', 'Asha');
+  expect(text).toBe(
+    'Base.\n\n<app-vars>{"appName":"FreshCart","appVersion":"2.1.0"}</app-vars>\n<app-context>\nAbout the app: FreshCart\nGroceries.\n\n' +
+      'The screen description in each message is the source of truth for what is visible right now; use the app notes above to plan how to get where the user wants.\n</app-context>' +
+      '\n\nAbout the user (use it to understand what they mean, and to fix names the speech recognizer misheard):\nAsha',
+  );
+  // No vars: no vars line.
+  expect(buildInstructions({ name: 'FreshCart' }, 'Base.')).toMatch(/^Base\.\n\n<app-context>\nAbout the app: FreshCart\n/);
+});

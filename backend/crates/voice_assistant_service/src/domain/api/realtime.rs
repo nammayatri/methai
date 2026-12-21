@@ -27,7 +27,7 @@ use crate::{
 };
 
 use super::{
-    session::{InstructionsAt, add_instructions},
+    instructions::{ContextFrom, SessionInstructions},
     turns::ManualTurns,
 };
 
@@ -60,15 +60,15 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
             return f.into_response();
         }
     };
-    let (idle, max_session, at) = (rt.idle, rt.max_session, rt.instructions_at);
+    let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
-    // The user's city's prompt from the app's database, else the service's own rules.
-    let instructions = s.prompts.instructions(rider.app, rider.city.as_deref()).await.unwrap_or_else(|| rt.instructions.clone());
+    let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
+    let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at);
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
-        let end = relay(socket, upstream, idle, max_session, turns, &instructions, at).await;
+        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions).await;
         drop((user_slot, pod_slot));
-        log(&format!("realtime {model} {:.0}s {end:?}  rider={}", t0.elapsed().as_secs_f64(), rider.id));
+        log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
     })
 }
 
@@ -81,9 +81,9 @@ async fn relay(
     idle: Duration,
     max_session: Duration,
     mut turns: Option<ManualTurns>,
-    instructions: &str,
-    at: InstructionsAt,
-) -> End {
+    instructions: &SessionInstructions,
+) -> (End, ContextFrom) {
+    let mut context = ContextFrom::Unmarked;
     let (mut app_tx, mut app_rx) = app.split();
     let (mut model_tx, mut model_rx) = model.split();
     let deadline = Instant::now() + max_session;
@@ -96,7 +96,13 @@ async fn relay(
                 let (mut then, mut tell_app): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
-                        let text = add_instructions(t.as_str(), instructions, at).unwrap_or_else(|| t.as_str().to_string());
+                        let text = match instructions.edit(t.as_str()) {
+                            Some((edited, from)) => {
+                                context = from;
+                                edited
+                            }
+                            None => t.as_str().to_string(),
+                        };
                         match turns.as_mut() {
                             Some(turns) => {
                                 let sent = turns.on_app_text(&text);
@@ -143,7 +149,7 @@ async fn relay(
     };
     let _ = app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() }))).await;
     let _ = app_tx.close().await;
-    end
+    (end, context)
 }
 
 /// Events the service adds for the app (manual turns); false once its socket is gone.
