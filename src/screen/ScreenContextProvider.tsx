@@ -175,7 +175,9 @@ export class ScreenContextController {
       // Submit as a separate step after re-rendering, so onSubmitEditing sees the typed value.
       const typed = await this.execute({ ...action, submit: false }, opts);
       if (!typed.ok) return typed;
-      return this.execute({ type: 'submit', elementId: action.elementId }, opts);
+      const submitted = await this.execute({ type: 'submit', elementId: action.elementId }, opts);
+      // A field with nothing to submit (results show as you type): the typing is what was wanted.
+      return !submitted.ok && submitted.error?.includes('does not support "submit"') ? typed : submitted;
     }
     const { entries } = this.extract();
     const entry = entries.get(action.elementId);

@@ -135,6 +135,8 @@ test('type with submit, custom actions, and errors', async () => {
   expect(await execute({ type: 'type', elementId: 'input_password', text: 'x', submit: true })).toMatchObject({ ok: true });
   expect(await execute({ type: 'run', elementId: 'action_refresh', args: { force: true } })).toMatchObject({ ok: true });
   expect(log).toEqual(['submit', 'refresh:{"force":true}']);
+  // A field with nothing to submit: the typing still counts.
+  expect(await execute({ type: 'type', elementId: 'input_you_example_com', text: 'x@y.co', submit: true })).toMatchObject({ ok: true });
 
   expect((await execute({ type: 'press', elementId: 'promo_banner' })).error).toMatch(/disabled/);
   expect((await execute({ type: 'press', elementId: 'btn_hidden' })).error).toMatch(/No element "btn_hidden"/);
