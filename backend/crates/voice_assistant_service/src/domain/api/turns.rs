@@ -50,6 +50,8 @@ pub struct ManualTurns {
     replying: bool,
     /// The user's turn ended while it was: ask for the reply once it's done.
     reply_owed: bool,
+    /// The model called tools: the app runs them and asks for the next reply itself (response.create).
+    tools_running: bool,
 }
 
 impl ManualTurns {
@@ -59,10 +61,15 @@ impl ManualTurns {
 
     /// A text frame from the app: what to send the model, and anything to send either side after it.
     pub fn on_app_text(&mut self, text: &str) -> AppFrame {
+        if text.contains(r#""response.create""#) {
+            self.tools_running = false;
+        }
         let (forward, heard) = self.read_app_text(text);
         let (to_model, to_app) = match heard {
             Heard::Nothing => (vec![], vec![]),
             Heard::Started => (vec![], vec![SPEECH_STARTED]),
+            // The app's own request for the reply, after the tools, answers this turn too.
+            Heard::Ended if self.tools_running => (vec![COMMIT], vec![SPEECH_STOPPED]),
             Heard::Ended if self.replying => {
                 self.reply_owed = true;
                 (vec![COMMIT], vec![SPEECH_STOPPED])
@@ -78,6 +85,7 @@ impl ManualTurns {
             self.replying = true;
         } else if text.contains(r#""response.done""#) {
             self.replying = false;
+            self.tools_running = text.contains(r#""function_call""#);
             // A reply that called tools continues after the app sends their results (it asks for
             // the next reply itself); the owed one waits for a reply that's really over.
             if self.reply_owed && !text.contains(r#""function_call""#) {
@@ -242,5 +250,20 @@ mod tests {
         assert_eq!(ends(&mut turns, soft, 5) + ends(&mut turns, 0.0, 10), 1, "heard at the default level");
         let mut deaf = ManualTurns::new(TurnSettings { speech_level: 0.3, ..TurnSettings::default() });
         assert_eq!(ends(&mut deaf, soft, 5) + ends(&mut deaf, 0.0, 10), 0, "not at 0.3");
+    }
+
+    #[test]
+    fn a_turn_that_ends_while_tools_run_waits_for_the_apps_request() {
+        let mut turns = ManualTurns::default();
+        let talk = |turns: &mut ManualTurns| {
+            (0..4).for_each(|_| assert!(turns.on_app_text(&append(0.5)).to_model.is_empty()));
+            (0..8).map(|_| turns.on_app_text(&append(0.0)).to_model).filter(|sent| !sent.is_empty()).collect::<Vec<_>>()
+        };
+        turns.on_model_text(r#"{"type":"response.created"}"#);
+        let tool_call = r#"{"type":"response.done","response":{"output":[{"type":"function_call","name":"wait_for_screen"}]}}"#;
+        assert!(turns.on_model_text(tool_call).is_empty());
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT]], "the app asks for the reply after the tool");
+        assert!(turns.on_app_text(r#"{"type":"response.create"}"#).to_model.is_empty());
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT, REPLY]], "tools done: answered at once");
     }
 }
