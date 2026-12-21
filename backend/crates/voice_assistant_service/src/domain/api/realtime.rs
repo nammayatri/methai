@@ -58,7 +58,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         }
     };
     let (idle, max_session) = (rt.idle, rt.max_session);
-    let turns = rt.manual_turns.contains(&model).then(ManualTurns::default);
+    let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     // The user's city's prompt from the app's database, else the service's own rules.
     let instructions = s.prompts.instructions(rider.app, rider.city.as_deref()).await.unwrap_or_else(|| rt.instructions.clone());
     ws.on_upgrade(move |socket| async move {
@@ -82,15 +82,15 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
             _ = sleep_until(deadline) => break End::MaxSession,
             _ = sleep_until(last_from_app + idle) => break End::Idle,
             frame = app_rx.next() => {
-                let mut then: Vec<&str> = vec![];
+                let (mut then, mut tell_app): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
                         let text = add_instructions(t.as_str(), instructions).unwrap_or_else(|| t.as_str().to_string());
                         match turns.as_mut() {
                             Some(turns) => {
-                                let (text, after) = turns.on_app_text(&text);
-                                then = after;
-                                ModelMsg::Text(text.into())
+                                let sent = turns.on_app_text(&text);
+                                (then, tell_app) = (sent.to_model, sent.to_app);
+                                ModelMsg::Text(sent.forward.into())
                             }
                             None => ModelMsg::Text(text.into()),
                         }
@@ -103,6 +103,7 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
                 last_from_app = Instant::now();
                 if model_tx.send(forward).await.is_err() { break End::ModelClosed; }
                 if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
+                if !tell_all(&mut app_tx, &tell_app).await { break End::AppClosed; }
             }
             frame = model_rx.next() => {
                 let mut then: Vec<&str> = vec![];
@@ -132,6 +133,16 @@ async fn relay(app: WebSocket, model: Upstream, idle: Duration, max_session: Dur
     let _ = app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() }))).await;
     let _ = app_tx.close().await;
     end
+}
+
+/// Events the service adds for the app (manual turns); false once its socket is gone.
+async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[&str]) -> bool {
+    for event in events {
+        if app_tx.send(AppMsg::Text((*event).into())).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Events the service adds for the model (manual turns); false once its socket is gone.
@@ -199,6 +210,7 @@ mod tests {
                 max_session: std::time::Duration::from_secs(30),
                 idle: std::time::Duration::from_secs(30),
                 manual_turns: vec![],
+                turns: Default::default(),
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },

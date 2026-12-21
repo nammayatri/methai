@@ -86,9 +86,28 @@ pub struct Realtime {
     pub idle: Duration,
     /// Models that leave the end of the user's turn to the client: the service finds it (api::turns).
     pub manual_turns: Vec<String>,
+    /// How the service hears those turns.
+    pub turns: TurnSettings,
     /// Added to the end of the app's instructions in every session (e.g. how briefly to speak), when
     /// the database has no active prompt for the user's city (or isn't set up).
     pub instructions: String,
+}
+
+/// How the service finds a turn for manual-turn models, from the loudness of the app's audio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurnSettings {
+    /// Mic loudness (0–1, as the apps measure it) that counts as talking (REALTIME_SPEECH_LEVEL).
+    pub speech_level: f32,
+    /// Loud for this long in a row: the user is talking (REALTIME_SPEECH_START_MS).
+    pub start_ms: u32,
+    /// Then quiet for this long: their turn is over (REALTIME_SPEECH_END_MS).
+    pub end_ms: u32,
+}
+
+impl Default for TurnSettings {
+    fn default() -> Self {
+        Self { speech_level: 0.15, start_ms: 300, end_ms: 800 }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +176,11 @@ impl Config {
                 idle: Duration::from_secs(var("REALTIME_IDLE_SECS", "60").parse()?),
                 instructions: var("REALTIME_INSTRUCTIONS", ""),
                 manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
+                turns: TurnSettings {
+                    speech_level: var("REALTIME_SPEECH_LEVEL", "0.15").parse()?,
+                    start_ms: var("REALTIME_SPEECH_START_MS", "300").parse()?,
+                    end_ms: var("REALTIME_SPEECH_END_MS", "800").parse()?,
+                },
             },
             prompts: PromptDb {
                 rider_url: secret("RIDER_DATABASE_URL", "voice-assistant/rider-database-url").map(DbUrl),

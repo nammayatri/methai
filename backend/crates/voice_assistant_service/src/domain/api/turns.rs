@@ -1,17 +1,14 @@
 //! Manual turns, for realtime models that don't detect the end of the user's turn themselves
 //! (REALTIME_MANUAL_TURNS). The app asks the model to detect turns, so its session.update is rewritten
 //! to manual, and the end of each turn is found here from the loudness of the app's audio (speech,
-//! then a pause), then committed with a request for the reply. The apps need no change.
+//! then a pause), then committed with a request for the reply. The app is told when the user starts
+//! and stops talking, as a model with its own turn detection would, so the apps need no change.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-/// Mic loudness (0–1, as the apps measure it) that counts as the user talking.
-const SPEECH_LEVEL: f32 = 0.3;
-/// Loud for this long in a row: the user is talking.
-const SPEECH_START_MS: u32 = 300;
-/// Then quiet for this long: their turn is over.
-const SPEECH_END_MS: u32 = 800;
+use crate::environment::TurnSettings;
+
 /// PCM16 mono at 24 kHz.
 const SAMPLES_PER_MS: usize = 24;
 
@@ -19,9 +16,33 @@ const SAMPLES_PER_MS: usize = 24;
 const COMMIT: &str = r#"{"type":"input_audio_buffer.commit"}"#;
 /// …and the model answers it (one reply at a time, so not while another is running).
 const REPLY: &str = r#"{"type":"response.create"}"#;
+/// For the app: the user started talking (it stops waiting for them, and stops the reply if one is playing)…
+const SPEECH_STARTED: &str = r#"{"type":"input_audio_buffer.speech_started"}"#;
+/// …and stopped.
+const SPEECH_STOPPED: &str = r#"{"type":"input_audio_buffer.speech_stopped"}"#;
+
+/// What to do with one of the app's text frames.
+#[derive(Debug, PartialEq)]
+pub struct AppFrame {
+    /// The frame to send the model.
+    pub forward: String,
+    /// Then these, to the model.
+    pub to_model: Vec<&'static str>,
+    /// And these, to the app.
+    pub to_app: Vec<&'static str>,
+}
+
+/// What a chunk of the user's audio changed.
+#[derive(Debug, PartialEq)]
+enum Heard {
+    Nothing,
+    Started,
+    Ended,
+}
 
 #[derive(Default)]
 pub struct ManualTurns {
+    settings: TurnSettings,
     talking: bool,
     loud_ms: u32,
     quiet_ms: u32,
@@ -29,20 +50,33 @@ pub struct ManualTurns {
     replying: bool,
     /// The user's turn ended while it was: ask for the reply once it's done.
     reply_owed: bool,
+    /// The model called tools: the app runs them and asks for the next reply itself (response.create).
+    tools_running: bool,
 }
 
 impl ManualTurns {
-    /// A text frame from the app: what to send the model, then anything to send after it.
-    pub fn on_app_text(&mut self, text: &str) -> (String, Vec<&'static str>) {
-        let (forward, ended) = self.read_app_text(text);
-        if !ended {
-            return (forward, vec![]);
+    pub fn new(settings: TurnSettings) -> Self {
+        Self { settings, ..Self::default() }
+    }
+
+    /// A text frame from the app: what to send the model, and anything to send either side after it.
+    pub fn on_app_text(&mut self, text: &str) -> AppFrame {
+        if text.contains(r#""response.create""#) {
+            self.tools_running = false;
         }
-        if self.replying {
-            self.reply_owed = true;
-            return (forward, vec![COMMIT]);
-        }
-        (forward, vec![COMMIT, REPLY])
+        let (forward, heard) = self.read_app_text(text);
+        let (to_model, to_app) = match heard {
+            Heard::Nothing => (vec![], vec![]),
+            Heard::Started => (vec![], vec![SPEECH_STARTED]),
+            // The app's own request for the reply, after the tools, answers this turn too.
+            Heard::Ended if self.tools_running => (vec![COMMIT], vec![SPEECH_STOPPED]),
+            Heard::Ended if self.replying => {
+                self.reply_owed = true;
+                (vec![COMMIT], vec![SPEECH_STOPPED])
+            }
+            Heard::Ended => (vec![COMMIT, REPLY], vec![SPEECH_STOPPED]),
+        };
+        AppFrame { forward, to_model, to_app }
     }
 
     /// A text frame from the model (passed on unchanged): anything to send the model now.
@@ -51,6 +85,7 @@ impl ManualTurns {
             self.replying = true;
         } else if text.contains(r#""response.done""#) {
             self.replying = false;
+            self.tools_running = text.contains(r#""function_call""#);
             // A reply that called tools continues after the app sends their results (it asks for
             // the next reply itself); the owed one waits for a reply that's really over.
             if self.reply_owed && !text.contains(r#""function_call""#) {
@@ -61,9 +96,9 @@ impl ManualTurns {
         vec![]
     }
 
-    /// The frame to send the model, and whether the user's turn just ended.
-    fn read_app_text(&mut self, text: &str) -> (String, bool) {
-        let Ok(mut event) = serde_json::from_str::<Value>(text) else { return (text.to_string(), false) };
+    /// The frame to send the model, and what the user's audio in it changed.
+    fn read_app_text(&mut self, text: &str) -> (String, Heard) {
+        let Ok(mut event) = serde_json::from_str::<Value>(text) else { return (text.to_string(), Heard::Nothing) };
         match event.get("type").and_then(Value::as_str) {
             Some("session.update") => {
                 if let Some(session) = event.get_mut("session").and_then(Value::as_object_mut) {
@@ -76,45 +111,46 @@ impl ManualTurns {
                         }
                     }
                 }
-                (event.to_string(), false)
+                (event.to_string(), Heard::Nothing)
             }
             Some("input_audio_buffer.append") => {
-                let ended = match event.get("audio").and_then(Value::as_str).and_then(|a| STANDARD.decode(a).ok()) {
+                let heard = match event.get("audio").and_then(Value::as_str).and_then(|a| STANDARD.decode(a).ok()) {
                     Some(pcm) => self.heard(&pcm),
-                    None => false,
+                    None => Heard::Nothing,
                 };
-                (text.to_string(), ended)
+                (text.to_string(), heard)
             }
-            _ => (text.to_string(), false),
+            _ => (text.to_string(), Heard::Nothing),
         }
     }
 
-    /// One chunk of the user's audio; true when it ends their turn.
-    fn heard(&mut self, pcm: &[u8]) -> bool {
+    /// One chunk of the user's audio: whether it starts or ends their turn.
+    fn heard(&mut self, pcm: &[u8]) -> Heard {
         let samples = pcm.len() / 2;
         if samples == 0 {
-            return false;
+            return Heard::Nothing;
         }
         let ms = (samples / SAMPLES_PER_MS) as u32;
-        if level(pcm) >= SPEECH_LEVEL {
+        if level(pcm) >= self.settings.speech_level {
             self.loud_ms += ms;
             self.quiet_ms = 0;
-            if self.loud_ms >= SPEECH_START_MS {
+            if !self.talking && self.loud_ms >= self.settings.start_ms {
                 self.talking = true;
+                return Heard::Started;
             }
-            return false;
+            return Heard::Nothing;
         }
         self.loud_ms = 0;
         if !self.talking {
-            return false;
+            return Heard::Nothing;
         }
         self.quiet_ms += ms;
-        if self.quiet_ms < SPEECH_END_MS {
-            return false;
+        if self.quiet_ms < self.settings.end_ms {
+            return Heard::Nothing;
         }
         self.talking = false;
         self.quiet_ms = 0;
-        true
+        Heard::Ended
     }
 }
 
@@ -139,21 +175,20 @@ mod tests {
 
     /// How many turn ends `chunks` of audio at `amplitude` give.
     fn ends(turns: &mut ManualTurns, amplitude: f32, chunks: usize) -> usize {
-        (0..chunks).filter(|_| turns.on_app_text(&append(amplitude)).1.contains(&COMMIT)).count()
+        (0..chunks).filter(|_| turns.on_app_text(&append(amplitude)).to_model.contains(&COMMIT)).count()
     }
 
     #[test]
     fn the_apps_turn_detection_is_turned_off() {
         let mut turns = ManualTurns::default();
         let ga = r#"{"type":"session.update","session":{"instructions":"hi","audio":{"input":{"format":{"type":"audio/pcm"},"turn_detection":{"type":"semantic_vad"}}}}}"#;
-        let (sent, _) = turns.on_app_text(ga);
-        let sent: Value = serde_json::from_str(&sent).unwrap();
+        let sent: Value = serde_json::from_str(&turns.on_app_text(ga).forward).unwrap();
         assert_eq!(sent["session"]["audio"]["input"]["turn_detection"], Value::Null);
         assert_eq!(sent["session"]["audio"]["input"]["format"]["type"], "audio/pcm");
         assert_eq!(sent["session"]["instructions"], "hi");
 
         let beta = r#"{"type":"session.update","session":{"turn_detection":{"type":"server_vad"}}}"#;
-        let sent: Value = serde_json::from_str(&turns.on_app_text(beta).0).unwrap();
+        let sent: Value = serde_json::from_str(&turns.on_app_text(beta).forward).unwrap();
         assert_eq!(sent["session"]["turn_detection"], Value::Null);
     }
 
@@ -161,7 +196,7 @@ mod tests {
     fn other_frames_pass_unchanged() {
         let mut turns = ManualTurns::default();
         for text in [r#"{"type":"response.cancel"}"#, "not json", r#"{"type":"input_audio_buffer.append","audio":"%%%"}"#] {
-            assert_eq!(turns.on_app_text(text), (text.to_string(), vec![]));
+            assert_eq!(turns.on_app_text(text), AppFrame { forward: text.to_string(), to_model: vec![], to_app: vec![] });
         }
     }
 
@@ -182,8 +217,8 @@ mod tests {
     fn a_turn_that_ends_mid_reply_is_answered_after_it() {
         let mut turns = ManualTurns::default();
         let talk = |turns: &mut ManualTurns| {
-            (0..4).for_each(|_| assert!(turns.on_app_text(&append(0.5)).1.is_empty()));
-            (0..8).map(|_| turns.on_app_text(&append(0.0)).1).filter(|sent| !sent.is_empty()).collect::<Vec<_>>()
+            (0..4).for_each(|_| assert!(turns.on_app_text(&append(0.5)).to_model.is_empty()));
+            (0..8).map(|_| turns.on_app_text(&append(0.0)).to_model).filter(|sent| !sent.is_empty()).collect::<Vec<_>>()
         };
         assert_eq!(talk(&mut turns), vec![vec![COMMIT, REPLY]], "no reply running: answered at once");
 
@@ -195,5 +230,40 @@ mod tests {
         turns.on_model_text(r#"{"type":"response.created"}"#);
         assert_eq!(turns.on_model_text(r#"{"type":"response.done","response":{"output":[]}}"#), vec![REPLY], "then answered");
         assert!(turns.on_model_text(r#"{"type":"response.done","response":{"output":[]}}"#).is_empty(), "once");
+    }
+
+    #[test]
+    fn the_app_hears_when_the_user_starts_and_stops() {
+        let mut turns = ManualTurns::default();
+        let to_app =
+            |turns: &mut ManualTurns, amplitude: f32, chunks: usize| (0..chunks).flat_map(|_| turns.on_app_text(&append(amplitude)).to_app).collect::<Vec<_>>();
+        assert!(to_app(&mut turns, 0.0, 10).is_empty());
+        assert_eq!(to_app(&mut turns, 0.5, 10), vec![SPEECH_STARTED], "once, 300 ms in");
+        assert_eq!(to_app(&mut turns, 0.0, 10), vec![SPEECH_STOPPED]);
+    }
+
+    #[test]
+    fn quiet_speech_counts_at_the_set_level() {
+        // About 0.2 on the apps' scale: an emulator's mic, or someone speaking softly.
+        let soft = 0.016;
+        let mut turns = ManualTurns::default();
+        assert_eq!(ends(&mut turns, soft, 5) + ends(&mut turns, 0.0, 10), 1, "heard at the default level");
+        let mut deaf = ManualTurns::new(TurnSettings { speech_level: 0.3, ..TurnSettings::default() });
+        assert_eq!(ends(&mut deaf, soft, 5) + ends(&mut deaf, 0.0, 10), 0, "not at 0.3");
+    }
+
+    #[test]
+    fn a_turn_that_ends_while_tools_run_waits_for_the_apps_request() {
+        let mut turns = ManualTurns::default();
+        let talk = |turns: &mut ManualTurns| {
+            (0..4).for_each(|_| assert!(turns.on_app_text(&append(0.5)).to_model.is_empty()));
+            (0..8).map(|_| turns.on_app_text(&append(0.0)).to_model).filter(|sent| !sent.is_empty()).collect::<Vec<_>>()
+        };
+        turns.on_model_text(r#"{"type":"response.created"}"#);
+        let tool_call = r#"{"type":"response.done","response":{"output":[{"type":"function_call","name":"wait_for_screen"}]}}"#;
+        assert!(turns.on_model_text(tool_call).is_empty());
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT]], "the app asks for the reply after the tool");
+        assert!(turns.on_app_text(r#"{"type":"response.create"}"#).to_model.is_empty());
+        assert_eq!(talk(&mut turns), vec![vec![COMMIT, REPLY]], "tools done: answered at once");
     }
 }

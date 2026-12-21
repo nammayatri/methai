@@ -27,6 +27,9 @@ data:
   REALTIME_MODELS: "<model>,<model>" # TODO: the realtime models to allow
   REALTIME_INSTRUCTIONS: "" # added to the end of the app's instructions (e.g. how briefly to speak)
   REALTIME_MANUAL_TURNS: "" # models that leave turn ends to the client (e.g. ming-3); the service ends each turn
+  REALTIME_SPEECH_LEVEL: "0.15" # manual turns: loudness that counts as talking (0-1)
+  REALTIME_SPEECH_START_MS: "300"
+  REALTIME_SPEECH_END_MS: "800"
   REALTIME_MAX_PER_USER: "1"
   REALTIME_MAX_OPEN: "4"
   REALTIME_MAX_SESSION_SECS: "600"
