@@ -15,7 +15,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct SessionStats {
-    /// The session's id: the `id` column in rider_sessions / driver_sessions.
+    /// The session's id (a random UUID, like the backend's ids): `id` in rider_sessions / driver_sessions.
     pub id: String,
     started: Instant,
     started_at: u64,
@@ -34,7 +34,7 @@ pub struct SessionStats {
 impl Default for SessionStats {
     fn default() -> Self {
         Self {
-            id: format!("{:016x}", fastrand::u64(..)),
+            id: uuid::Uuid::new_v4().to_string(),
             started: Instant::now(),
             started_at: now_secs(),
             first_audio_ms: None,
@@ -328,7 +328,8 @@ mod tests {
         assert_eq!(e["rider_id"], "r1");
         assert_eq!(e["model"], "ming-3");
         assert_eq!(e["end_reason"], "ModelClosed");
-        assert_eq!(e["id"].as_str().map(str::len), Some(16));
+        let id = e["id"].as_str().unwrap();
+        assert_eq!(uuid::Uuid::parse_str(id).map(|u| u.get_version_num()), Ok(4));
         assert_eq!(e["city_id"], "c1");
         assert_eq!(e["context"], "City");
         assert_eq!(e["app_version"], "3.6.1");

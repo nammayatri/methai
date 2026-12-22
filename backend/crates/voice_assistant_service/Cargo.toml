@@ -11,6 +11,7 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 dotenvy = "0.15"
 fastrand = "2"
+uuid = { version = "1", features = ["v4"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 moka = { version = "0.12", features = ["future"] }
 rdkafka = { version = "0.40.0", features = ["cmake-build"] }
