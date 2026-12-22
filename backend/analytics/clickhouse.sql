@@ -20,10 +20,12 @@ CREATE TABLE IF NOT EXISTS voice_assistant.sessions
     last_error         String,
     model_close_code   Nullable(UInt16),
     model_close_reason String,
-    pod                LowCardinality(String),
-    inserted_at        DateTime('UTC') DEFAULT now()
+    -- What was said (only with STORE_TRANSCRIPTS=true, else ''): a JSON array of {at_ms, role, text},
+    -- roles user, user_text, assistant, tool_call, tool_result. Riders' words: cleared after 30 days.
+    conversation       String CODEC(ZSTD(3)) TTL started_at + INTERVAL 30 DAY
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(started_at)
 ORDER BY (started_at, event_id)
 TTL started_at + INTERVAL 180 DAY;
+
