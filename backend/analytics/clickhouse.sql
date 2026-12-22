@@ -6,8 +6,8 @@ CREATE TABLE IF NOT EXISTS voice_assistant.rider_sessions
     event_id           String,
     started_at         DateTime('UTC'),
     rider_id           String,
-    city_id            String,                            -- merchant_operating_city_id; empty if unknown
-    app_version        LowCardinality(String),            -- from the app's <app-vars>; empty if not sent
+    city_id            String,                            -- merchant_operating_city_id, empty if unknown
+    app_version        LowCardinality(String),            -- from the app's <app-vars>, empty if not sent
     context            LowCardinality(String),            -- app context from: City, Default, App or Unmarked
     model              LowCardinality(String),
     end_reason         LowCardinality(String),
@@ -34,8 +34,8 @@ CREATE TABLE IF NOT EXISTS voice_assistant.driver_sessions
     event_id           String,
     started_at         DateTime('UTC'),
     driver_id          String,
-    city_id            String,                            -- merchant_operating_city_id; empty if unknown
-    app_version        LowCardinality(String),            -- from the app's <app-vars>; empty if not sent
+    city_id            String,                            -- merchant_operating_city_id, empty if unknown
+    app_version        LowCardinality(String),            -- from the app's <app-vars>, empty if not sent
     context            LowCardinality(String),            -- app context from: City, Default, App or Unmarked
     model              LowCardinality(String),
     end_reason         LowCardinality(String),
