@@ -56,3 +56,69 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(started_at)
 ORDER BY (started_at, event_id)
 TTL started_at + INTERVAL 180 DAY;
+
+-- Reads voice-assistant-rider-sessions from Kafka (the backend's pattern: a Kafka-engine queue table and a view that copies
+-- each message into voice_assistant.rider_sessions). Set <kafka brokers> to the cluster's broker IPs.
+CREATE TABLE IF NOT EXISTS voice_assistant.rider_sessions_queue
+(
+    event_id           String,
+    started_at         DateTime('UTC'),
+    rider_id           String,
+    city_id            String,
+    app_version        LowCardinality(String),
+    context            LowCardinality(String),
+    model              LowCardinality(String),
+    end_reason         LowCardinality(String),
+    duration_ms        UInt32,
+    first_audio_ms     Nullable(UInt32),
+    user_turns         UInt16,
+    responses          UInt16,
+    tool_calls         UInt16,
+    errors             UInt16,
+    last_error         String,
+    model_close_code   Nullable(UInt16),
+    model_close_reason String,
+    conversation       String
+)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = '<kafka brokers>',
+         kafka_topic_list = 'voice-assistant-rider-sessions',
+         kafka_group_name = 'voice-assistant-rider-sessions-ckh-consumer',
+         kafka_format = 'JSONEachRow',
+         kafka_skip_broken_messages = 100;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS voice_assistant.rider_sessions_mv TO voice_assistant.rider_sessions
+AS SELECT * FROM voice_assistant.rider_sessions_queue;
+
+-- Reads voice-assistant-driver-sessions from Kafka (the backend's pattern: a Kafka-engine queue table and a view that copies
+-- each message into voice_assistant.driver_sessions). Set <kafka brokers> to the cluster's broker IPs.
+CREATE TABLE IF NOT EXISTS voice_assistant.driver_sessions_queue
+(
+    event_id           String,
+    started_at         DateTime('UTC'),
+    driver_id          String,
+    city_id            String,
+    app_version        LowCardinality(String),
+    context            LowCardinality(String),
+    model              LowCardinality(String),
+    end_reason         LowCardinality(String),
+    duration_ms        UInt32,
+    first_audio_ms     Nullable(UInt32),
+    user_turns         UInt16,
+    responses          UInt16,
+    tool_calls         UInt16,
+    errors             UInt16,
+    last_error         String,
+    model_close_code   Nullable(UInt16),
+    model_close_reason String,
+    conversation       String
+)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = '<kafka brokers>',
+         kafka_topic_list = 'voice-assistant-driver-sessions',
+         kafka_group_name = 'voice-assistant-driver-sessions-ckh-consumer',
+         kafka_format = 'JSONEachRow',
+         kafka_skip_broken_messages = 100;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS voice_assistant.driver_sessions_mv TO voice_assistant.driver_sessions
+AS SELECT * FROM voice_assistant.driver_sessions_queue;

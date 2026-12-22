@@ -59,7 +59,7 @@ crates/voice_assistant_service/
       store.rs             Redis / Redis Cluster: one Lua script checks and counts atomically
       open.rs              open realtime sockets per user
       middleware.rs        the axum layer; 429 HITS_LIMIT_EXCEED with Retry-After
-analytics/             Kafka topic, ClickHouse table and the Kafka Connect sink for session events
+analytics/             Kafka topics and the ClickHouse tables (with their Kafka queue tables) for session events
 bench/                 model benchmark through the service (run.py)
 postman/               Postman collection and the script that builds it
 ```
@@ -141,8 +141,9 @@ One line per request: `HH:MM:SS (UTC) chat <model> <status> <ms>ms  rider=<id> <
 ## Session events (`src/events.rs`, `analytics/`)
 
 When a realtime session ends, one JSON event goes to Kafka: rider sessions to
-`VOICE_RIDER_SESSIONS_TOPIC`, driver sessions to `VOICE_DRIVER_SESSIONS_TOPIC`. A Kafka Connect sink
-copies them into ClickHouse `voice_assistant.rider_sessions` and `voice_assistant.driver_sessions`.
+`VOICE_RIDER_SESSIONS_TOPIC`, driver sessions to `VOICE_DRIVER_SESSIONS_TOPIC`. ClickHouse reads them
+itself (a Kafka-engine `*_queue` table and a `*_mv` view per table, as the backends do) into
+`voice_assistant.rider_sessions` and `voice_assistant.driver_sessions`.
 Fields: `event_id`, `started_at` (unix seconds), `rider_id` (or `driver_id`), `city_id`, `app_version`, `context` (where the app
 context came from: City, Default, App or Unmarked), `model`, `end_reason`, `duration_ms`, `first_audio_ms`, `user_turns`,
 `responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`.
@@ -159,14 +160,15 @@ the instructions. These are riders' own words, so ClickHouse clears the column a
 ARRAY JOIN JSONExtractArrayRaw(conversation) AS m WHERE event_id = '<id>'`.
 
 Setting it up on a cluster (once):
-1. Topic: `kubectl -n <kafka-namespace> apply -f analytics/kafka-topic.yaml` (Strimzi creates it).
-2. Table: run `analytics/clickhouse.sql` on the ClickHouse the sink writes to.
-3. Sink: `analytics/clickhouse-sink.yaml` (Kafka Connect ClickHouse sink; see its header for the password).
-4. Service: set `KAFKA_BROKERS` in the configmap and restart.
+1. Topics: `kubectl -n <kafka-namespace> apply -f analytics/kafka-topic.yaml` (Strimzi creates them).
+2. Tables: run `analytics/clickhouse.sql` on the cluster's ClickHouse, one statement at a time, with
+   `<kafka brokers>` set to the Kafka broker addresses ClickHouse can reach (the same list as the
+   backend's `*_queue` tables). Check: `SELECT * FROM system.kafka_consumers WHERE database = 'voice_assistant'`.
+3. Service: set `KAFKA_BROKERS` in the configmap and restart.
 
 Check the topic directly (sandbox):
 `kubectl -n <kafka-namespace> exec <kafka-broker-pod> -c kafka -- bin/kafka-console-consumer.sh
---bootstrap-server localhost:9092 --topic voice-assistant-sessions --from-beginning`
+--bootstrap-server localhost:9092 --topic voice-assistant-rider-sessions --from-beginning`
 
 ## Realtime (`GET /realtime`)
 
