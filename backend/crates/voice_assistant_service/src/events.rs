@@ -8,7 +8,10 @@ use rdkafka::{
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::common::{log, now_secs};
+use crate::{
+    common::{log, now_secs},
+    middleware::auth::App,
+};
 
 #[derive(Debug)]
 pub struct SessionStats {
@@ -101,8 +104,7 @@ impl SessionStats {
         json!({
             "event_id": self.id,
             "started_at": self.started_at,
-            "rider_id": who.id,
-            "app": who.app,
+            who.id_column(): who.id,
             "city_id": who.city.unwrap_or_default(),
             "app_version": self.app_version.as_deref().unwrap_or_default(),
             "context": self.context,
@@ -125,8 +127,18 @@ impl SessionStats {
 /// Who the session was for: the person's id, which app (rider or driver) and their city.
 pub struct Who<'a> {
     pub id: &'a str,
-    pub app: &'a str,
+    pub app: App,
     pub city: Option<&'a str>,
+}
+
+impl Who<'_> {
+    /// `rider_id` in rider_sessions, `driver_id` in driver_sessions.
+    fn id_column(&self) -> &'static str {
+        match self.app {
+            App::Rider => "rider_id",
+            App::Driver => "driver_id",
+        }
+    }
 }
 
 /// Longest text kept per message; tool results (often screen dumps) get less.
@@ -235,11 +247,13 @@ fn event_type(text: &str) -> Option<&str> {
 #[derive(Clone)]
 pub struct Publisher {
     producer: Option<FutureProducer>,
-    topic: String,
+    rider_topic: String,
+    driver_topic: String,
 }
 
 impl Publisher {
-    pub fn new(brokers: Option<&str>, topic: &str) -> Self {
+    /// Rider sessions go to `rider_topic`, driver sessions to `driver_topic`.
+    pub fn new(brokers: Option<&str>, rider_topic: &str, driver_topic: &str) -> Self {
         let producer = brokers.and_then(|brokers| {
             let created = ClientConfig::new()
                 .set("bootstrap.servers", brokers)
@@ -249,7 +263,7 @@ impl Publisher {
                 .create();
             match created {
                 Ok(producer) => {
-                    log(&format!("session events to kafka topic {topic}"));
+                    log(&format!("session events to kafka topics {rider_topic} and {driver_topic}"));
                     Some(producer)
                 }
                 Err(e) => {
@@ -258,12 +272,15 @@ impl Publisher {
                 }
             }
         });
-        Self { producer, topic: topic.to_string() }
+        Self { producer, rider_topic: rider_topic.to_string(), driver_topic: driver_topic.to_string() }
     }
 
-    pub fn publish(&self, key: String, event: Value) {
+    pub fn publish(&self, app: App, key: String, event: Value) {
         let Some(producer) = self.producer.clone() else { return };
-        let topic = self.topic.clone();
+        let topic = match app {
+            App::Rider => self.rider_topic.clone(),
+            App::Driver => self.driver_topic.clone(),
+        };
         tokio::spawn(async move {
             let payload = event.to_string();
             let record = FutureRecord::to(&topic).key(&key).payload(&payload);
@@ -299,7 +316,7 @@ mod tests {
         s.on_model_close(1011, "timed out during opening handshake");
         s.on_instructions("City", Some("3.6.1".into()));
 
-        let e = s.to_event(&Who { id: "r1", app: "rider", city: Some("c1") }, "ming-3", "ModelClosed");
+        let e = s.to_event(&Who { id: "r1", app: App::Rider, city: Some("c1") }, "ming-3", "ModelClosed");
         assert!(e["first_audio_ms"].is_u64());
         assert_eq!(e["user_turns"], 1);
         assert_eq!(e["responses"], 2);
@@ -312,7 +329,6 @@ mod tests {
         assert_eq!(e["model"], "ming-3");
         assert_eq!(e["end_reason"], "ModelClosed");
         assert_eq!(e["event_id"].as_str().map(str::len), Some(16));
-        assert_eq!(e["app"], "rider");
         assert_eq!(e["city_id"], "c1");
         assert_eq!(e["context"], "City");
         assert_eq!(e["app_version"], "3.6.1");
@@ -320,8 +336,10 @@ mod tests {
 
     #[test]
     fn a_quiet_session_has_no_first_audio_and_no_close() {
-        let e = SessionStats::default().to_event(&Who { id: "d1", app: "driver", city: None }, "juspay-sts", "AppClosed");
+        let e = SessionStats::default().to_event(&Who { id: "d1", app: App::Driver, city: None }, "juspay-sts", "AppClosed");
         assert!(e["first_audio_ms"].is_null());
+        assert_eq!(e["driver_id"], "d1");
+        assert!(e.get("rider_id").is_none());
         assert_eq!(e["city_id"], "");
         assert_eq!(e["context"], "Unmarked");
         assert_eq!(e["app_version"], "");
@@ -332,7 +350,7 @@ mod tests {
 
     #[test]
     fn no_brokers_means_nothing_is_sent() {
-        Publisher::new(None, "voice-assistant-sessions").publish("r1".into(), json!({}));
+        Publisher::new(None, "voice-assistant-rider-sessions", "voice-assistant-driver-sessions").publish(App::Driver, "d1".into(), json!({}));
     }
 
     #[test]
@@ -374,7 +392,7 @@ mod tests {
         s.on_model_text(r#"{"type":"response.function_call_arguments.done","name":"press_element","arguments":"{}"}"#);
         s.on_app_text(r#"{"type":"conversation.item.create","item":{"type":"function_call_output","output":"ok"}}"#);
         s.on_model_text(r#"{"type":"response.output_audio_transcript.done","transcript":"Booking it."}"#);
-        let e = s.to_event(&Who { id: "r1", app: "rider", city: None }, "m", "AppClosed");
+        let e = s.to_event(&Who { id: "r1", app: App::Rider, city: None }, "m", "AppClosed");
         let said: Vec<Value> = serde_json::from_str(e["conversation"].as_str().unwrap()).unwrap();
         let roles: Vec<&str> = said.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["user", "tool_call", "tool_result", "assistant"]);
@@ -387,7 +405,7 @@ mod tests {
     fn without_transcripts_the_conversation_is_empty() {
         let mut s = SessionStats::default();
         s.on_model_text(r#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"book a ride"}"#);
-        assert_eq!(s.to_event(&Who { id: "r1", app: "rider", city: None }, "m", "AppClosed")["conversation"], "");
+        assert_eq!(s.to_event(&Who { id: "r1", app: App::Rider, city: None }, "m", "AppClosed")["conversation"], "");
     }
 
     #[test]

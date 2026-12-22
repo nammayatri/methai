@@ -76,8 +76,8 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
-        let who = Who { id: &rider.id, app: rider.app.name(), city: rider.city.as_deref() };
-        events.publish(rider.id.clone(), stats.to_event(&who, &model, &format!("{end:?}")));
+        let who = Who { id: &rider.id, app: rider.app, city: rider.city.as_deref() };
+        events.publish(rider.app, rider.id.clone(), stats.to_event(&who, &model, &format!("{end:?}")));
     })
 }
 
@@ -250,7 +250,12 @@ mod tests {
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },
-            events: crate::environment::Events { kafka_brokers: None, topic: "voice-assistant-sessions".into(), transcripts: false },
+            events: crate::environment::Events {
+                kafka_brokers: None,
+                rider_topic: "voice-assistant-rider-sessions".into(),
+                driver_topic: "voice-assistant-driver-sessions".into(),
+                transcripts: false,
+            },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,4 +1,5 @@
-# Kafka Connect sink: copies the voice-assistant-sessions topic into ClickHouse voice_assistant.sessions.
+# Kafka Connect sink: copies the rider and driver session topics into ClickHouse
+# voice_assistant.rider_sessions and voice_assistant.driver_sessions.
 # Fill in the cluster's values (the same as its other ClickHouse sinks) before applying; keep the filled
 # copy out of git.
 apiVersion: kafka.strimzi.io/v1beta2
@@ -12,8 +13,8 @@ spec:
   class: com.clickhouse.kafka.connect.ClickHouseSinkConnector
   tasksMax: 1
   config:
-    topics: voice-assistant-sessions
-    topic2TableMap: voice-assistant-sessions=sessions
+    topics: voice-assistant-rider-sessions,voice-assistant-driver-sessions
+    topic2TableMap: voice-assistant-rider-sessions=rider_sessions,voice-assistant-driver-sessions=driver_sessions
     hostname: <clickhouse host>
     port: 8123
     ssl: false

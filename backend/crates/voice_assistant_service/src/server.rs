@@ -23,7 +23,7 @@ pub async fn router(cfg: Arc<Config>, http: reqwest::Client) -> Router {
     let auth = Arc::new(Auth::new(cfg.auth.clone(), http.clone(), cfg.auth_cache));
     let limits = Arc::new(RateLimits::new(&cfg.limits, &cfg.realtime).await);
     let prompts = Arc::new(Prompts::new(&cfg.prompts));
-    let events = Publisher::new(cfg.events.kafka_brokers.as_deref(), &cfg.events.topic);
+    let events = Publisher::new(cfg.events.kafka_brokers.as_deref(), &cfg.events.rider_topic, &cfg.events.driver_topic);
     let state = AppState { ctx: Ctx { cfg, http }, auth, limits, prompts, events };
 
     Router::new()

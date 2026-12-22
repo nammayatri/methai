@@ -150,7 +150,9 @@ pub struct Config {
 #[derive(Clone, Debug)]
 pub struct Events {
     pub kafka_brokers: Option<String>,
-    pub topic: String,
+    /// rider_sessions and driver_sessions each have their own topic.
+    pub rider_topic: String,
+    pub driver_topic: String,
     /// Also put each session's conversation (what was said, tool calls) in its event.
     pub transcripts: bool,
 }
@@ -222,7 +224,8 @@ impl Config {
             },
             events: Events {
                 kafka_brokers: env::var("KAFKA_BROKERS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
-                topic: var("VOICE_SESSIONS_TOPIC", "voice-assistant-sessions"),
+                rider_topic: var("VOICE_RIDER_SESSIONS_TOPIC", "voice-assistant-rider-sessions"),
+                driver_topic: var("VOICE_DRIVER_SESSIONS_TOPIC", "voice-assistant-driver-sessions"),
                 transcripts: var("STORE_TRANSCRIPTS", "false") == "true",
             },
         })
