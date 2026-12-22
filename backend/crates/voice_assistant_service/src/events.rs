@@ -15,7 +15,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct SessionStats {
-    /// The session's id: `event_id` in `sessions`, `session_id` in `messages`.
+    /// The session's id: the `id` column in rider_sessions / driver_sessions.
     pub id: String,
     started: Instant,
     started_at: u64,
@@ -102,7 +102,7 @@ impl SessionStats {
 
     pub fn to_event(&self, who: &Who, model: &str, end_reason: &str) -> Value {
         json!({
-            "event_id": self.id,
+            "id": self.id,
             "started_at": self.started_at,
             who.id_column(): who.id,
             "city_id": who.city.unwrap_or_default(),
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(e["rider_id"], "r1");
         assert_eq!(e["model"], "ming-3");
         assert_eq!(e["end_reason"], "ModelClosed");
-        assert_eq!(e["event_id"].as_str().map(str::len), Some(16));
+        assert_eq!(e["id"].as_str().map(str::len), Some(16));
         assert_eq!(e["city_id"], "c1");
         assert_eq!(e["context"], "City");
         assert_eq!(e["app_version"], "3.6.1");
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(roles, ["user", "tool_call", "tool_result", "assistant"]);
         assert_eq!(said[0]["text"], "book a ride");
         assert!(said[3]["at_ms"].is_u64());
-        assert_eq!(e["event_id"], s.id.as_str());
+        assert_eq!(e["id"], s.id.as_str());
     }
 
     #[test]

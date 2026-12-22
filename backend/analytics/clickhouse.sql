@@ -3,7 +3,7 @@ CREATE DATABASE IF NOT EXISTS voice_assistant;
 -- One table per app: rider sessions from the rider app, driver sessions from the driver app.
 CREATE TABLE IF NOT EXISTS voice_assistant.rider_sessions
 (
-    event_id           String,
+    id                 String,
     started_at         DateTime('UTC'),
     rider_id           String,
     city_id            String,                            -- merchant_operating_city_id, empty if unknown
@@ -26,12 +26,12 @@ CREATE TABLE IF NOT EXISTS voice_assistant.rider_sessions
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(started_at)
-ORDER BY (started_at, event_id)
+ORDER BY (started_at, id)
 TTL started_at + INTERVAL 180 DAY;
 
 CREATE TABLE IF NOT EXISTS voice_assistant.driver_sessions
 (
-    event_id           String,
+    id                 String,
     started_at         DateTime('UTC'),
     driver_id          String,
     city_id            String,                            -- merchant_operating_city_id, empty if unknown
@@ -54,14 +54,14 @@ CREATE TABLE IF NOT EXISTS voice_assistant.driver_sessions
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(started_at)
-ORDER BY (started_at, event_id)
+ORDER BY (started_at, id)
 TTL started_at + INTERVAL 180 DAY;
 
 -- Reads voice-assistant-rider-sessions from Kafka (the backend's pattern: a Kafka-engine queue table and a view that copies
 -- each message into voice_assistant.rider_sessions). Set <kafka brokers> to the cluster's broker IPs.
 CREATE TABLE IF NOT EXISTS voice_assistant.rider_sessions_queue
 (
-    event_id           String,
+    id                 String,
     started_at         DateTime('UTC'),
     rider_id           String,
     city_id            String,
@@ -94,7 +94,7 @@ AS SELECT * FROM voice_assistant.rider_sessions_queue;
 -- each message into voice_assistant.driver_sessions). Set <kafka brokers> to the cluster's broker IPs.
 CREATE TABLE IF NOT EXISTS voice_assistant.driver_sessions_queue
 (
-    event_id           String,
+    id                 String,
     started_at         DateTime('UTC'),
     driver_id          String,
     city_id            String,

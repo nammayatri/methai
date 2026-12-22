@@ -144,7 +144,7 @@ When a realtime session ends, one JSON event goes to Kafka: rider sessions to
 `VOICE_RIDER_SESSIONS_TOPIC`, driver sessions to `VOICE_DRIVER_SESSIONS_TOPIC`. ClickHouse reads them
 itself (a Kafka-engine `*_queue` table and a `*_mv` view per table, as the backends do) into
 `voice_assistant.rider_sessions` and `voice_assistant.driver_sessions`.
-Fields: `event_id`, `started_at` (unix seconds), `rider_id` (or `driver_id`), `city_id`, `app_version`, `context` (where the app
+Fields: `id` (the session's id), `started_at` (unix seconds), `rider_id` (or `driver_id`), `city_id`, `app_version`, `context` (where the app
 context came from: City, Default, App or Unmarked), `model`, `end_reason`, `duration_ms`, `first_audio_ms`, `user_turns`,
 `responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`.
 Counts and reasons only: no audio, no transcripts. Sending happens in the background; if Kafka is
@@ -157,7 +157,7 @@ With `STORE_TRANSCRIPTS=true`, the same event also carries `conversation`: a JSO
 (first 500 characters). At most 2,000 characters a message and 100,000 a session. Never the audio or
 the instructions. These are riders' own words, so ClickHouse clears the column after 30 days. Read one:
 `SELECT JSONExtractString(m, 'role'), JSONExtractString(m, 'text') FROM voice_assistant.rider_sessions
-ARRAY JOIN JSONExtractArrayRaw(conversation) AS m WHERE event_id = '<id>'`.
+ARRAY JOIN JSONExtractArrayRaw(conversation) AS m WHERE id = '<id>'`.
 
 Setting it up on a cluster (once):
 1. Topics: `kubectl -n <kafka-namespace> apply -f analytics/kafka-topic.yaml` (Strimzi creates them).
