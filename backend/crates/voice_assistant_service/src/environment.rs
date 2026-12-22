@@ -151,6 +151,8 @@ pub struct Config {
 pub struct Events {
     pub kafka_brokers: Option<String>,
     pub topic: String,
+    /// Also put each session's conversation (what was said, tool calls) in its event.
+    pub transcripts: bool,
 }
 
 fn var(name: &str, default: &str) -> String {
@@ -221,6 +223,7 @@ impl Config {
             events: Events {
                 kafka_brokers: env::var("KAFKA_BROKERS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
                 topic: var("VOICE_SESSIONS_TOPIC", "voice-assistant-sessions"),
+                transcripts: var("STORE_TRANSCRIPTS", "false") == "true",
             },
         })
     }

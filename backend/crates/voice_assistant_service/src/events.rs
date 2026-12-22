@@ -12,6 +12,8 @@ use crate::common::{log, now_secs};
 
 #[derive(Debug)]
 pub struct SessionStats {
+    /// The session's id: `event_id` in `sessions`, `session_id` in `messages`.
+    pub id: String,
     started: Instant,
     started_at: u64,
     first_audio_ms: Option<u64>,
@@ -23,11 +25,13 @@ pub struct SessionStats {
     model_close: Option<(u16, String)>,
     context: String,
     app_version: Option<String>,
+    conversation: Option<Conversation>,
 }
 
 impl Default for SessionStats {
     fn default() -> Self {
         Self {
+            id: format!("{:016x}", fastrand::u64(..)),
             started: Instant::now(),
             started_at: now_secs(),
             first_audio_ms: None,
@@ -39,12 +43,30 @@ impl Default for SessionStats {
             model_close: None,
             context: "Unmarked".to_string(),
             app_version: None,
+            conversation: None,
         }
     }
 }
 
 impl SessionStats {
+    /// Also keep what was said, for the event's `conversation`.
+    pub fn record_conversation(&mut self) {
+        self.conversation = Some(Conversation::default());
+    }
+
+    /// A text frame from the app (before our edits): records tool results and typed messages.
+    pub fn on_app_text(&mut self, text: &str) {
+        let at_ms = self.started.elapsed().as_millis() as u64;
+        if let Some(c) = self.conversation.as_mut() {
+            c.on_app_text(text, at_ms);
+        }
+    }
+
     pub fn on_model_text(&mut self, text: &str) {
+        let at_ms = self.started.elapsed().as_millis() as u64;
+        if let Some(c) = self.conversation.as_mut() {
+            c.on_model_text(text, at_ms);
+        }
         match event_type(text) {
             Some("response.audio.delta" | "response.output_audio.delta") => {
                 self.first_audio_ms.get_or_insert(self.started.elapsed().as_millis() as u64);
@@ -77,7 +99,7 @@ impl SessionStats {
 
     pub fn to_event(&self, who: &Who, model: &str, end_reason: &str) -> Value {
         json!({
-            "event_id": format!("{:016x}", fastrand::u64(..)),
+            "event_id": self.id,
             "started_at": self.started_at,
             "rider_id": who.id,
             "app": who.app,
@@ -95,7 +117,7 @@ impl SessionStats {
             "last_error": self.last_error,
             "model_close_code": self.model_close.as_ref().map(|(code, _)| code),
             "model_close_reason": self.model_close.as_ref().map_or("", |(_, reason)| reason.as_str()),
-            "pod": std::env::var("HOSTNAME").unwrap_or_default(),
+            "conversation": self.conversation.as_ref().map(Conversation::to_json).unwrap_or_default(),
         })
     }
 }
@@ -105,6 +127,103 @@ pub struct Who<'a> {
     pub id: &'a str,
     pub app: &'a str,
     pub city: Option<&'a str>,
+}
+
+/// Longest text kept per message; tool results (often screen dumps) get less.
+const MAX_TEXT: usize = 2000;
+const MAX_TOOL_RESULT: usize = 500;
+
+/// Most text kept for one session's conversation (Kafka takes up to 1 MB a message).
+const MAX_CONVERSATION: usize = 100_000;
+
+/// The session's conversation, sent in its one event when it ends: what the rider said, what the
+/// assistant said, the tools it called and what they returned. Never the audio or the instructions.
+#[derive(Debug, Default)]
+pub struct Conversation {
+    messages: Vec<Value>,
+    chars: usize,
+    full: bool,
+}
+
+impl Conversation {
+    fn on_model_text(&mut self, text: &str, at_ms: u64) {
+        if let Some((role, said)) = model_message(text) {
+            self.add(role, said, at_ms);
+        }
+    }
+
+    fn on_app_text(&mut self, text: &str, at_ms: u64) {
+        if let Some((role, said)) = app_message(text) {
+            self.add(role, said, at_ms);
+        }
+    }
+
+    fn add(&mut self, role: &str, text: String, at_ms: u64) {
+        if self.full {
+            return;
+        }
+        self.chars += text.chars().count();
+        if self.chars > MAX_CONVERSATION {
+            self.full = true;
+            self.messages.push(json!({ "at_ms": at_ms, "role": "note", "text": "the rest was cut: too long" }));
+            return;
+        }
+        self.messages.push(json!({ "at_ms": at_ms, "role": role, "text": text }));
+    }
+
+    /// The messages as a JSON array (a string, for ClickHouse's `conversation` column).
+    fn to_json(&self) -> String {
+        serde_json::to_string(&self.messages).unwrap_or_default()
+    }
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
+/// What the model said or did, from one of its events: the rider's words (transcribed), the
+/// assistant's spoken words, or a tool call. Only those event types are parsed.
+fn model_message(text: &str) -> Option<(&'static str, String)> {
+    let kind = event_type(text)?;
+    let wanted = matches!(
+        kind,
+        "conversation.item.input_audio_transcription.completed"
+            | "response.output_audio_transcript.done"
+            | "response.audio_transcript.done"
+            | "response.function_call_arguments.done"
+    );
+    if !wanted {
+        return None;
+    }
+    let event: Value = serde_json::from_str(text).ok()?;
+    let (role, said) = match kind {
+        "conversation.item.input_audio_transcription.completed" => ("user", cut(event["transcript"].as_str()?, MAX_TEXT)),
+        "response.function_call_arguments.done" => {
+            let name = event["name"].as_str().or(event["call_id"].as_str()).unwrap_or("tool");
+            ("tool_call", cut(&format!("{name} {}", event["arguments"].as_str().unwrap_or("")), MAX_TEXT))
+        }
+        _ => ("assistant", cut(event["transcript"].as_str()?, MAX_TEXT)),
+    };
+    (!said.is_empty()).then_some((role, said))
+}
+
+/// What the app added to the conversation: a tool's result, or a message the rider typed.
+fn app_message(text: &str) -> Option<(&'static str, String)> {
+    if event_type(text)? != "conversation.item.create" {
+        return None;
+    }
+    let event: Value = serde_json::from_str(text).ok()?;
+    let item = &event["item"];
+    let (role, said) = match item["type"].as_str()? {
+        "function_call_output" => ("tool_result", cut(item["output"].as_str()?, MAX_TOOL_RESULT)),
+        "message" if item["role"] == "user" => {
+            let parts = item["content"].as_array()?;
+            let typed: Vec<&str> = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            ("user_text", cut(&typed.join(" "), MAX_TEXT))
+        }
+        _ => return None,
+    };
+    (!said.is_empty()).then_some((role, said))
 }
 
 fn event_type(text: &str) -> Option<&str> {
@@ -214,5 +333,71 @@ mod tests {
     #[test]
     fn no_brokers_means_nothing_is_sent() {
         Publisher::new(None, "voice-assistant-sessions").publish("r1".into(), json!({}));
+    }
+
+    #[test]
+    fn reads_what_the_rider_and_assistant_said() {
+        let user = r#"{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":" book a ride to Majestic "}"#;
+        assert_eq!(model_message(user), Some(("user", "book a ride to Majestic".to_string())));
+        let said = r#"{"type":"response.output_audio_transcript.done","transcript":"Opening the booking screen."}"#;
+        assert_eq!(model_message(said), Some(("assistant", "Opening the booking screen.".to_string())));
+        let older = r#"{"type":"response.audio_transcript.done","transcript":"Done."}"#;
+        assert_eq!(model_message(older), Some(("assistant", "Done.".to_string())));
+        let call = r#"{"type":"response.function_call_arguments.done","name":"press_element","call_id":"c1","arguments":"{\"id\":\"book\"}"}"#;
+        assert_eq!(model_message(call), Some(("tool_call", r#"press_element {"id":"book"}"#.to_string())));
+    }
+
+    #[test]
+    fn skips_audio_deltas_and_empty_text() {
+        assert_eq!(model_message(r#"{"type":"response.output_audio.delta","delta":"AAAA"}"#), None);
+        assert_eq!(model_message(r#"{"type":"response.output_audio_transcript.delta","delta":"Op"}"#), None);
+        assert_eq!(model_message(r#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"  "}"#), None);
+        assert_eq!(model_message("not json"), None);
+    }
+
+    #[test]
+    fn reads_tool_results_and_typed_messages_from_the_app() {
+        let result = format!(r#"{{"type":"conversation.item.create","item":{{"type":"function_call_output","call_id":"c1","output":"{}"}}}}"#, "x".repeat(900));
+        let (role, text) = app_message(&result).unwrap();
+        assert_eq!((role, text.len()), ("tool_result", MAX_TOOL_RESULT));
+        let typed = r#"{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"go home"}]}}"#;
+        assert_eq!(app_message(typed), Some(("user_text", "go home".to_string())));
+        assert_eq!(app_message(r#"{"type":"input_audio_buffer.append","audio":"AAAA"}"#), None);
+        assert_eq!(app_message(r#"{"type":"session.update","session":{"instructions":"About the user: Asha"}}"#), None);
+    }
+
+    #[test]
+    fn the_conversation_goes_in_the_session_event_in_order() {
+        let mut s = SessionStats::default();
+        s.record_conversation();
+        s.on_model_text(r#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"book a ride"}"#);
+        s.on_model_text(r#"{"type":"response.function_call_arguments.done","name":"press_element","arguments":"{}"}"#);
+        s.on_app_text(r#"{"type":"conversation.item.create","item":{"type":"function_call_output","output":"ok"}}"#);
+        s.on_model_text(r#"{"type":"response.output_audio_transcript.done","transcript":"Booking it."}"#);
+        let e = s.to_event(&Who { id: "r1", app: "rider", city: None }, "m", "AppClosed");
+        let said: Vec<Value> = serde_json::from_str(e["conversation"].as_str().unwrap()).unwrap();
+        let roles: Vec<&str> = said.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "tool_call", "tool_result", "assistant"]);
+        assert_eq!(said[0]["text"], "book a ride");
+        assert!(said[3]["at_ms"].is_u64());
+        assert_eq!(e["event_id"], s.id.as_str());
+    }
+
+    #[test]
+    fn without_transcripts_the_conversation_is_empty() {
+        let mut s = SessionStats::default();
+        s.on_model_text(r#"{"type":"conversation.item.input_audio_transcription.completed","transcript":"book a ride"}"#);
+        assert_eq!(s.to_event(&Who { id: "r1", app: "rider", city: None }, "m", "AppClosed")["conversation"], "");
+    }
+
+    #[test]
+    fn a_very_long_conversation_is_cut() {
+        let mut c = Conversation::default();
+        for i in 0..60 {
+            c.add("user", "x".repeat(MAX_TEXT), i);
+        }
+        let said: Vec<Value> = serde_json::from_str(&c.to_json()).unwrap();
+        assert_eq!(said.len(), MAX_CONVERSATION / MAX_TEXT + 1);
+        assert_eq!(said.last().unwrap()["role"], "note");
     }
 }

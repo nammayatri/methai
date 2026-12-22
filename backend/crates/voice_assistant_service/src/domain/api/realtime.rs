@@ -66,9 +66,13 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
     let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at);
     let events = s.events.clone();
+    let transcripts = s.ctx.cfg.events.transcripts;
     ws.on_upgrade(move |socket| async move {
         let t0 = Instant::now();
         let mut stats = SessionStats::default();
+        if transcripts {
+            stats.record_conversation();
+        }
         let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
@@ -103,6 +107,7 @@ async fn relay(
                 let (mut then, mut tell_app): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
                 let forward = match frame {
                     Some(Ok(AppMsg::Text(t))) => {
+                        stats.on_app_text(t.as_str());
                         let text = match instructions.edit(t.as_str()) {
                             Some((edited, from, version)) => {
                                 context = from;
@@ -245,7 +250,7 @@ mod tests {
                 instructions: String::new(),
             },
             prompts: PromptDb { rider_url: None, driver_url: None, cache: std::time::Duration::from_secs(60) },
-            events: crate::environment::Events { kafka_brokers: None, topic: "voice-assistant-sessions".into() },
+            events: crate::environment::Events { kafka_brokers: None, topic: "voice-assistant-sessions".into(), transcripts: false },
         };
         let app = crate::server::router(Arc::new(cfg), reqwest::Client::new()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

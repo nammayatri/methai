@@ -100,6 +100,7 @@ Settings are read from `.env` (variables already set in the shell win):
 | `REALTIME_MAX_SESSION_SECS` / `REALTIME_IDLE_SECS` | `600` / `60` | a session is closed after this long, or this long without a frame from the app |
 | `KAFKA_BROKERS` | – (off) | Kafka bootstrap servers for session events (`events.rs`) |
 | `VOICE_SESSIONS_TOPIC` | `voice-assistant-sessions` | the topic for session events |
+| `STORE_TRANSCRIPTS` | `false` | also put each session's conversation (what was said, tool calls) in its event |
 
 ## Login check (`src/middleware/auth.rs`)
 
@@ -142,10 +143,18 @@ When a realtime session ends, one JSON event goes to Kafka (`VOICE_SESSIONS_TOPI
 Connect sink copies it into ClickHouse `voice_assistant.sessions`. Fields: `event_id`, `started_at`
 (unix seconds), `rider_id`, `app` (rider/driver), `city_id`, `app_version`, `context` (where the app
 context came from: City, Default, App or Unmarked), `model`, `end_reason`, `duration_ms`, `first_audio_ms`, `user_turns`,
-`responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`, `pod`.
+`responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`.
 Counts and reasons only: no audio, no transcripts. Sending happens in the background; if Kafka is
 down the event is dropped with a log line and the session is unaffected. Without `KAFKA_BROKERS`
 nothing is sent.
+
+With `STORE_TRANSCRIPTS=true`, the same event also carries `conversation`: a JSON array of
+`{at_ms, role, text}` in order. Roles: `user` (the rider's words as the model transcribed them),
+`user_text` (typed), `assistant` (what it said), `tool_call` (name and arguments) and `tool_result`
+(first 500 characters). At most 2,000 characters a message and 100,000 a session. Never the audio or
+the instructions. These are riders' own words, so ClickHouse clears the column after 30 days. Read one:
+`SELECT JSONExtractString(m, 'role'), JSONExtractString(m, 'text') FROM voice_assistant.sessions
+ARRAY JOIN JSONExtractArrayRaw(conversation) AS m WHERE event_id = '<id>'`.
 
 Setting it up on a cluster (once):
 1. Topic: `kubectl -n <kafka-namespace> apply -f analytics/kafka-topic.yaml` (Strimzi creates it).

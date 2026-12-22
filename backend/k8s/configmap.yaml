@@ -38,4 +38,6 @@ data:
   # Session events (one per realtime session) for ClickHouse; leave empty to send none.
   KAFKA_BROKERS: "<kafka bootstrap>:9092" # TODO
   VOICE_SESSIONS_TOPIC: "voice-assistant-sessions"
+  # Also put what riders and the assistant said in each session's event. Riders' words: keep off unless agreed.
+  STORE_TRANSCRIPTS: "false"
   REALTIME_IDLE_SECS: "60"
