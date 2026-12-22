@@ -1,6 +1,6 @@
 export { AIAction, AIBusy, AIIgnore, AIScreenAction } from './screen/annotations';
 export type { AIActionProps, AIBusyProps, AIScreenActionProps } from './screen/annotations';
-export { ScreenContextController, ScreenContextProvider, getScreenContext, useAssistant, useScreenContext } from './screen/ScreenContextProvider';
+export { elementAt, ScreenContextController, ScreenContextProvider, getScreenContext, useAssistant, useScreenContext } from './screen/ScreenContextProvider';
 export type { ExecuteOptions, ScreenContextEvent, SettleOptions, SettleResult, VoicePhase, ScreenContextProviderProps, ToolCallResult, UseAssistant } from './screen/ScreenContextProvider';
 export { AGENT_INSTRUCTIONS, APP_CONTEXT_TAGS, SCREEN_TOOLS, SCROLL_TOOL, WAIT_TOOL, buildInstructions, formatSnapshot, isScreenTool, openAITools, toolCallToAction } from './agent/llm';
 export type { AppContext, AppFlow, AppScreenInfo, JSONSchemaObject, ToolSpec } from './agent/llm';
@@ -8,7 +8,7 @@ export { requestText, runAgent, runAgentFollowUp } from './agent/agent';
 export { openAIChatModel, stripReasoning } from './providers/openai';
 export type { OpenAIChatModelOptions } from './providers/openai';
 export type { AgentModel, ModelToolCall, ModelToolResult, ModelTurn, RunAgentOptions, SpokenRequest, UserRequest } from './agent/agent';
-export { DEFAULT_STOP_PHRASES, isStopPhrase, OPENING_REQUEST, requestWithAlternatives, screenChangeNote, VoiceAssistant } from './agent/assistant';
+export { DEFAULT_STOP_PHRASES, isStopPhrase, OPENING_REQUEST, requestWithAlternatives, screenChangeNote, userTapNote, VoiceAssistant } from './agent/assistant';
 export type { AssistantConfig, AssistantMessage, HeardSpeech, ListenOptions, SpeakOptions, SpeakResult, ConversationMode, SessionStart, AssistantState, AssistantStatus, VoiceIO } from './agent/assistant';
 export { describeEvent } from './agent/session';
 export { DEFAULT_MEMORY_ENTRIES, DEFAULT_MEMORY_WITHIN_MS, describeAction, isFresh, memoryPrompt, remember, type ConversationMemory, type MemoryEntry, type StoredConversation } from './agent/memory';
