@@ -139,6 +139,19 @@ export function screenChangeNote(lastSeen: string, now: string): string {
   );
 }
 
+/** Most taps told to the model in one note (the latest ones). */
+const MAX_TAPS = 5;
+
+/**
+ * Tells the model which controls the user tapped themselves since it last heard about the screen,
+ * so it knows what they chose (not only that the screen changed) and doesn't redo or undo it.
+ */
+export function userTapNote(labels: string[]): string {
+  const named = labels.map(l => l.trim().replace(/\s+/g, ' ').slice(0, 80)).filter(Boolean);
+  if (!named.length) return '';
+  return `(The user tapped ${named.map(l => `"${l}"`).join(', then ')} on the screen themselves. Go by what they chose and the current screen; don't redo it.)`;
+}
+
 export type AssistantConfig = {
   /**
    * Spoken when the assistant is triggered. A function decides per session: return the line to
@@ -715,6 +728,32 @@ export class VoiceAssistant {
       this.trace({ type: 'context', text });
     };
 
+    // The user's own taps: once the screen has settled, tell the model what they tapped and show it
+    // the screen they got to, without asking for a reply.
+    const taps: string[] = [];
+    let tapReport: Promise<void> | null = null;
+    const reportTaps = async () => {
+      await this.controller.waitForSettle({ quietMs: 400, maxMs: 3000 }).catch(() => undefined);
+      const tapped = taps.splice(0);
+      tapReport = null;
+      if (signal.aborted || !tapped.length || !controls.context) return;
+      const now = await this.controller.describe();
+      if (signal.aborted) return;
+      if (now !== lastScreen) controls.screen?.(now);
+      lastScreen = now; // the next turn's screen check has nothing new to add
+      const text = `${userTapNote(tapped)}\nScreen now:\n${now}`;
+      controls.context(text);
+      this.trace({ type: 'context', text });
+    };
+    const offTaps = this.controller.subscribe(event => {
+      if (event.type !== 'user-tap' || signal.aborted) return;
+      taps.push(event.element.label);
+      if (taps.length > MAX_TAPS) taps.shift();
+      // Tapping around counts as being there: don't end the session for silence meanwhile.
+      if (this.status.state === 'listening') awaitUser();
+      tapReport ??= reportTaps();
+    });
+
     // What the user last typed: some transports repeat it back as the user's words (not a new turn).
     let lastTyped = '';
     /** A typed request: the same turn as a spoken one, sent as text. */
@@ -819,6 +858,7 @@ export class VoiceAssistant {
       this.endReason ??= 'agent';
     } finally {
       clear();
+      offTaps();
       this.realtimeText = null;
     }
   }

@@ -1,4 +1,5 @@
 import { Component, createContext, useContext, useSyncExternalStore, type ReactNode } from 'react';
+import { StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { AgentGlow, type AgentGlowProps } from '../components/AgentGlow';
 import { VoiceAssistant, type AssistantConfig, type AssistantStatus } from '../agent/assistant';
 import { performAction } from './actions';
@@ -7,7 +8,7 @@ import { currentRootOf, fiberOfInstance, type Fiber } from './fiber';
 import { formatSnapshot, parseArgs, SCROLL_TOOL, toolCallToAction, WAIT_TOOL } from '../agent/llm';
 import { scrollScreen, type ScrollDirection } from './scroll';
 import { measureEntries } from './measure';
-import type { ActionResult, CaptureOptions, ScreenAction, ScreenSnapshot } from './types';
+import type { ActionResult, CaptureOptions, ScreenAction, ScreenElement, ScreenSnapshot } from './types';
 
 export interface ToolCallResult {
   isError: boolean;
@@ -56,12 +57,34 @@ export type ScreenContextEvent =
   | { type: 'active'; active: boolean }
   | { type: 'action'; action: ScreenAction; result: ActionResult }
   /** Voice activity for visuals: which side is talking and how loud (0–1). */
-  | { type: 'voice'; phase: VoicePhase; level?: number };
+  | { type: 'voice'; phase: VoicePhase; level?: number }
+  /** The user tapped a control themselves while a session ran (the agent's own presses aren't taps). */
+  | { type: 'user-tap'; element: ScreenElement };
 
 export type VoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 const nextFrame = () => new Promise<void>(resolve => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16)));
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** A finger that moves further than this (px) is scrolling, not tapping. */
+const TAP_SLOP = 12;
+/** Held longer than this (ms) is a long press or a drag, not a tap. */
+const TAP_MAX_MS = 800;
+
+/**
+ * The control under a point (window coordinates): the smallest enabled one whose measured bounds
+ * hold it, so a button inside a card wins over the card. Undefined when nothing was hit.
+ */
+export function elementAt(elements: ScreenElement[], x: number, y: number): ScreenElement | undefined {
+  let best: ScreenElement | undefined;
+  for (const el of elements) {
+    const b = el.bounds;
+    if (!b || el.disabled || el.kind === 'custom_action' || b.width <= 0 || b.height <= 0) continue;
+    if (x < b.x || y < b.y || x > b.x + b.width || y > b.y + b.height) continue;
+    if (!best || b.width * b.height < best.bounds!.width * best.bounds!.height) best = el;
+  }
+  return best;
+}
 
 export class ScreenContextController {
   private listeners = new Set<(event: ScreenContextEvent) => void>();
@@ -94,6 +117,37 @@ export class ScreenContextController {
   /** Reports the voice phase and/or loudness (0–1); drives the voice-reactive glow. */
   reportVoice(phase: VoicePhase, level?: number): void {
     this.emit({ type: 'voice', phase, level });
+  }
+
+  private touch: { x: number; y: number; at: number; elements: Promise<ScreenElement[]> } | null = null;
+
+  /**
+   * A finger went down on the app (the provider watches touches without taking them). Only while a
+   * session runs. The screen is measured now: once the finger lifts, the press may already have
+   * navigated away from the control it hit.
+   */
+  touchStart(x: number, y: number, fingers = 1): void {
+    if (!this.active || fingers > 1) {
+      this.touch = null;
+      return;
+    }
+    const elements = this.capture({ includeOffscreen: false }).then(
+      s => s.elements,
+      () => [],
+    );
+    this.touch = { x, y, at: Date.now(), elements };
+  }
+
+  /** The finger lifted: a short touch that barely moved is a tap on whatever control was under it. */
+  touchEnd(x: number, y: number): void {
+    const t = this.touch;
+    this.touch = null;
+    if (!t || !this.active) return;
+    if (Math.hypot(x - t.x, y - t.y) > TAP_SLOP || Date.now() - t.at > TAP_MAX_MS) return;
+    void t.elements.then(elements => {
+      const element = elementAt(elements, t.x, t.y);
+      if (element && this.active) this.emit({ type: 'user-tap', element });
+    });
   }
 
   private emit(event: ScreenContextEvent) {
@@ -269,6 +323,15 @@ export class ScreenContextProvider extends Component<ScreenContextProviderProps>
     if (prev.assistant && !this.props.assistant) this.assistant.cancel();
   }
 
+  private onTouchStart = (e: GestureResponderEvent) => {
+    const { pageX, pageY, touches } = e.nativeEvent;
+    this.controller.touchStart(pageX, pageY, touches?.length || 1);
+  };
+
+  private onTouchEnd = (e: GestureResponderEvent) => {
+    this.controller.touchEnd(e.nativeEvent.pageX, e.nativeEvent.pageY);
+  };
+
   componentWillUnmount() {
     this.assistant?.cancel();
     if (defaultController === this.controller) defaultController = null;
@@ -279,7 +342,10 @@ export class ScreenContextProvider extends Component<ScreenContextProviderProps>
     return (
       <Ctx.Provider value={this.controller}>
         <AssistantCtx.Provider value={this.assistant}>
-          {this.props.children}
+          {/* Watches the user's taps (capture phase: never takes the touch, the app still gets it). */}
+          <View style={styles.root} collapsable={false} onTouchStartCapture={this.onTouchStart} onTouchEndCapture={this.onTouchEnd}>
+            {this.props.children}
+          </View>
           {glow !== false && <AgentGlow controller={this.controller} {...glow} />}
         </AssistantCtx.Provider>
       </Ctx.Provider>
@@ -323,3 +389,5 @@ export function useAssistant(): UseAssistant {
     submitText: (text: string) => assistant.submitText(text),
   };
 }
+
+const styles = StyleSheet.create({ root: { flex: 1 } });

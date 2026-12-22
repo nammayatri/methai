@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Text, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
-import { floatToPcm16Base64, openAIRealtimeModel, openAIRealtimeProtocol, pcm16Base64ToFloat, resample, ScreenContextProvider, type PcmAudioIO } from '../src';
+import { elementAt, floatToPcm16Base64, openAIRealtimeModel, openAIRealtimeProtocol, pcm16Base64ToFloat, resample, ScreenContextProvider, userTapNote, type PcmAudioIO, type ScreenElement } from '../src';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -192,4 +192,133 @@ test('a changed screen replaces the one in the instructions, keeping the rules a
   expect(update.type).toBe('session.update');
   expect(update.session.instructions).toBe('Be brief.\n\nCurrent screen:\nScreen: Search');
   expect(update.session.tools.map((t: any) => t.name)).toEqual(['end_conversation']);
+});
+
+const el = (id: string, x: number, y: number, width: number, height: number, extra: Partial<ScreenElement> = {}): ScreenElement => ({
+  id,
+  kind: 'button',
+  label: id,
+  actions: ['press'],
+  disabled: false,
+  bounds: { x, y, width, height },
+  ...extra,
+});
+
+test('elementAt finds the smallest enabled control under the finger', () => {
+  const card = el('card', 0, 0, 300, 200);
+  const book = el('book', 20, 120, 100, 40);
+  const off = el('off', 20, 120, 50, 20, { disabled: true });
+  const unmeasured = { ...el('unmeasured', 0, 0, 1, 1), bounds: undefined };
+  expect(elementAt([card, book, off, unmeasured], 30, 130)?.id).toBe('book'); // the button inside the card, not the disabled one
+  expect(elementAt([card, book], 250, 20)?.id).toBe('card');
+  expect(elementAt([card, book], 400, 400)).toBeUndefined();
+  expect(elementAt([], 10, 10)).toBeUndefined();
+});
+
+test('userTapNote names what the user tapped, in order', () => {
+  expect(userTapNote(['Auto,  ₹45', 'Book'])).toBe(
+    '(The user tapped "Auto, ₹45", then "Book" on the screen themselves. Go by what they chose and the current screen; don\'t redo it.)',
+  );
+  expect(userTapNote(['x'.repeat(200)])).toContain(`"${'x'.repeat(80)}"`);
+  expect(userTapNote([])).toBe('');
+  expect(userTapNote(['  '])).toBe('');
+});
+
+test('a short touch on a control is a tap, only while a session runs; scrolls and long holds are not', async () => {
+  let r!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    r = TestRenderer.create(
+      <ScreenContextProvider>
+        <Shop />
+      </ScreenContextProvider>,
+    );
+  });
+  const controller = (r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider).controller;
+  const button = el('btn_place_order', 0, 100, 200, 50, { label: 'Place order' });
+  const capture = jest.spyOn(controller, 'capture').mockResolvedValue({ capturedAt: 0, elements: [button], texts: [] });
+  const tapped: string[] = [];
+  controller.subscribe(e => e.type === 'user-tap' && tapped.push(e.element.label));
+  const flush = () => act(async () => new Promise(res => setTimeout(res, 0)));
+
+  controller.touchStart(10, 120);
+  controller.touchEnd(10, 120);
+  await flush();
+  expect(tapped).toEqual([]); // no session: nothing measured or reported
+  expect(capture).not.toHaveBeenCalled();
+
+  controller.setActive(true);
+  controller.touchStart(10, 120);
+  controller.touchEnd(14, 122); // a little wobble is still a tap
+  await flush();
+  expect(tapped).toEqual(['Place order']);
+
+  controller.touchStart(10, 120);
+  controller.touchEnd(10, 300); // a scroll
+  controller.touchStart(10, 10);
+  controller.touchEnd(10, 10); // nothing there
+  controller.touchStart(10, 120, 2);
+  controller.touchEnd(10, 120); // a pinch
+  await flush();
+  expect(tapped).toEqual(['Place order']);
+
+  const now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  controller.touchStart(10, 120);
+  clock.mockReturnValue(now + 1000);
+  controller.touchEnd(10, 120); // held too long
+  clock.mockRestore();
+  await flush();
+  expect(tapped).toEqual(['Place order']);
+  controller.setActive(false);
+  await act(async () => r.unmount());
+});
+
+test('the user tapping during a session: the model is told what they tapped and gets the new screen, without a reply', async () => {
+  const { audio } = fakeAudio();
+  const realtime = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS });
+  let r!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    r = TestRenderer.create(
+      <ScreenContextProvider assistant={{ idleTimeoutMs: 5000, greeting: 'Hi', realtime }}>
+        <Shop />
+      </ScreenContextProvider>,
+    );
+  });
+  const provider = r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider;
+  let run!: Promise<void>;
+  await act(async () => {
+    run = provider.assistant!.start();
+  });
+  await tick();
+  const ws = FakeWS.last;
+  await act(async () => {
+    ws.server({ type: 'response.output_audio.delta', delta: 'AAA=' });
+    ws.server({ type: 'response.done', response: { status: 'completed', output: [] } });
+  });
+  await tick();
+  const before = ws.sent.length;
+
+  // The finger lands on "Place order"; the app handles the press itself.
+  const capture = jest.spyOn(provider.controller, 'capture').mockResolvedValue({ capturedAt: 0, elements: [el('btn_place_order', 0, 100, 200, 50, { label: 'Place order' })], texts: [] });
+  provider.controller.touchStart(50, 120);
+  await act(async () => {
+    r.root.findByType(Button).props.onPress();
+  });
+  provider.controller.touchEnd(50, 120);
+  capture.mockRestore();
+  await act(async () => new Promise(res => setTimeout(res, 900))); // the screen settles
+
+  const sent = ws.sent.slice(before);
+  const note = sent.find(e => e.type === 'conversation.item.create');
+  expect(note.item.role).toBe('system');
+  expect(note.item.content[0].text).toMatch(/^\(The user tapped "Place order" on the screen themselves\./);
+  expect(note.item.content[0].text).toContain('Order placed');
+  expect(sent.find(e => e.type === 'session.update').session.instructions).toContain('Order placed');
+  expect(sent.some(e => e.type === 'response.create')).toBe(false); // a note, not a turn
+
+  await act(async () => {
+    provider.assistant!.cancel();
+    await run;
+  });
+  await act(async () => r.unmount());
 });
