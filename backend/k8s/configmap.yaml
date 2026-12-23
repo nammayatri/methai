@@ -12,6 +12,7 @@ data:
   AUTH_MODE: "backend"
   RIDER_AUTH_URL: "http://<rider-app-service>.<namespace>.svc.cluster.local:8013/internal/auth" # TODO: master's in-cluster rider-app address
   # DRIVER_AUTH_URL: "http://<driver-app-service>.<namespace>.svc.cluster.local:8016/internal/auth"
+  # RIDER_AUTH_SERVICE_NAME: "voice-assistant-service" # only with this service's own key, see README
   AUTH_CACHE_SECS: "300"
 
   # HTTP /chat rate limit per rider. Without REDIS_URL the counts are kept in memory (fine for one pod).

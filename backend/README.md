@@ -81,6 +81,7 @@ Settings are read from `.env` (variables already set in the shell win):
 | `AUTH_MODE` | `backend` | `off` only for local tests |
 | `RIDER_AUTH_URL` / `RIDER_AUTH_API_KEY` | – (required for `backend`) | the rider backend's `/internal/auth` and its internal api-key (key also from `~/.config/voice-assistant/rider-auth-key`) |
 | `DRIVER_AUTH_URL` / `DRIVER_AUTH_API_KEY` | – (driver app off) | the same for the driver backend (`~/.config/voice-assistant/driver-auth-key`) |
+| `RIDER_AUTH_SERVICE_NAME` / `DRIVER_AUTH_SERVICE_NAME` | – | sent as `x-service-name`; the backend then takes only that service's own key. Set it together with that key, once the backend has `internalAuthServices` |
 | `AUTH_CACHE_SECS` | `300` | how long a token check is remembered |
 | `REDIS_URL` / `REDIS_CLUSTER` | – / `false` | where rate-limit counts live (shared by all pods); unset = in memory |
 | `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window |

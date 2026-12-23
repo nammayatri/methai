@@ -116,14 +116,11 @@ impl Auth {
         self.checks
             // Requests with the same token share one lookup; errors aren't cached.
             .try_get_with(format!("{}:{token}", app.name()), async move {
-                let res = http
-                    .get(&backend.url)
-                    .header("token", &token_owned)
-                    .header("api-key", &backend.api_key)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await
-                    .map_err(|e| format!("{} backend not reachable: {e}", app.name()))?;
+                let mut req = http.get(&backend.url).header("token", &token_owned).header("api-key", &backend.api_key);
+                if let Some(name) = &backend.service_name {
+                    req = req.header("x-service-name", name);
+                }
+                let res = req.timeout(Duration::from_secs(5)).send().await.map_err(|e| format!("{} backend not reachable: {e}", app.name()))?;
                 let status = res.status().as_u16();
                 let body = res.text().await.unwrap_or_default();
                 verdict(app, status, &body)
@@ -164,7 +161,7 @@ mod tests {
     use super::*;
 
     fn auth(driver: bool) -> Auth {
-        let backend = |url: &str| AuthBackend { url: url.into(), api_key: "k".into() };
+        let backend = |url: &str| AuthBackend { url: url.into(), api_key: "k".into(), service_name: None };
         let mode = AuthMode::Backend { rider: backend("http://rider/internal/auth"), driver: driver.then(|| backend("http://driver/internal/auth")) };
         Auth::new(mode, reqwest::Client::new(), Duration::from_secs(1))
     }
@@ -189,6 +186,24 @@ mod tests {
     async fn refuses_drivers_when_their_backend_is_not_set() {
         assert!(auth(false).backend(App::Driver).is_none());
         assert_eq!(auth(false).check("t", App::Driver).await, Ok(Check::NotLoggedIn));
+    }
+
+    #[tokio::test]
+    async fn sends_the_service_name_only_when_it_is_set() {
+        use axum::{Router, http::HeaderMap, routing::get};
+        // Answers with the name and key it was sent, as the rider id.
+        let echo = |h: HeaderMap| async move {
+            let sent = |k: &str| h.get(k).map_or("none", |v| v.to_str().unwrap()).to_string();
+            format!(r#"{{"riderId":"{} {}"}}"#, sent("x-service-name"), sent("api-key"))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/internal/auth", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/internal/auth", get(echo))).await });
+        for (name, sent) in [(None, "none k"), (Some("voice-assistant-service"), "voice-assistant-service k")] {
+            let rider = AuthBackend { url: url.clone(), api_key: "k".into(), service_name: name.map(str::to_string) };
+            let a = Auth::new(AuthMode::Backend { rider, driver: None }, reqwest::Client::new(), Duration::from_secs(1));
+            assert_eq!(a.check("t", App::Rider).await, Ok(Check::LoggedIn { id: sent.into(), city: None }));
+        }
     }
 
     #[test]
@@ -224,7 +239,7 @@ mod tests {
 
     #[test]
     fn the_api_key_is_never_printed() {
-        let b = AuthBackend { url: "http://rider/internal/auth".into(), api_key: "secret-key".into() };
+        let b = AuthBackend { url: "http://rider/internal/auth".into(), api_key: "secret-key".into(), service_name: None };
         assert!(!format!("{b:?}").contains("secret-key"));
     }
 }

@@ -17,6 +17,9 @@ pub enum AuthMode {
 pub struct AuthBackend {
     pub url: String,
     pub api_key: String,
+    /// Sent as `x-service-name`: the backend then takes only this service's own key, not
+    /// location-tracking-service's. None: no name is sent and the shared key is used.
+    pub service_name: Option<String>,
 }
 
 // The key never goes into a log line (main prints the auth settings at start-up).
@@ -26,12 +29,14 @@ impl std::fmt::Debug for AuthBackend {
     }
 }
 
-/// `<NAME>_AUTH_URL` and `<NAME>_AUTH_API_KEY` (or ~/.config/<file>); None when the URL is unset.
+/// `<NAME>_AUTH_URL`, `<NAME>_AUTH_API_KEY` (or ~/.config/<file>) and the optional
+/// `<NAME>_AUTH_SERVICE_NAME`; None when the URL is unset.
 fn auth_backend(name: &str, file: &str) -> anyhow::Result<Option<AuthBackend>> {
     let Some(url) = env::var(format!("{name}_AUTH_URL")).ok().filter(|v| !v.trim().is_empty()) else { return Ok(None) };
     let api_key = secret(&format!("{name}_AUTH_API_KEY"), file)
         .ok_or_else(|| anyhow::anyhow!("{name}_AUTH_URL is set but {name}_AUTH_API_KEY is not (the internal api-key /internal/auth checks)"))?;
-    Ok(Some(AuthBackend { url: url.trim().to_string(), api_key }))
+    let service_name = env::var(format!("{name}_AUTH_SERVICE_NAME")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    Ok(Some(AuthBackend { url: url.trim().to_string(), api_key, service_name }))
 }
 
 /// Namma Yatri's APIRateLimitOptions: at most `limit` hits per `limit_reset_time_in_sec`. 0 = off.
