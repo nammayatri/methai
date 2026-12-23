@@ -1,5 +1,5 @@
 import { floatToPcm16Base64, pcmLevel } from "../src/voice/pcm";
-import { voiceAudio } from "../src/voice/voiceAudio";
+import { voiceAudio, type TurnEnd } from "../src/voice/voiceAudio";
 import type { PcmAudioIO } from "../src/providers/realtime";
 
 /** 100 ms of 24 kHz audio at this pcmLevel. */
@@ -7,7 +7,7 @@ const chunk = (level: number) =>
   floatToPcm16Base64(new Float32Array(2400).fill((level / 1.6) ** 2));
 const SILENT = chunk(0);
 
-function setup() {
+function setup(turnEnd?: TurnEnd) {
   let mic: ((c: string, voice?: number) => void) | undefined;
   const flush = jest.fn();
   const audio: PcmAudioIO = {
@@ -22,17 +22,21 @@ function setup() {
   };
   const onBargeIn = jest.fn();
   const onSpeech = jest.fn();
+  const onTurnEnd = jest.fn();
   const sent: string[] = [];
   const io = voiceAudio(audio, {
     voiceInterruptions: "smart",
     onBargeIn,
     onSpeech,
+    turnEnd,
+    onTurnEnd,
   });
   return {
     io,
     flush,
     onBargeIn,
     onSpeech,
+    onTurnEnd,
     sent,
     start: () => io.startMic((c) => sent.push(c)),
     hear: (level: number, voice?: number, times = 1) => {
@@ -126,5 +130,79 @@ describe("without one (no voice, or -1 when the model is missing): loudness, as 
     expect(t.onSpeech).not.toHaveBeenCalled();
     t.hear(0.5, undefined, 3);
     expect(t.onSpeech).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ending the user's turn on the phone", () => {
+  test("500 ms below the stop score ends the turn, once", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.5, 0.9, 5);
+    t.hear(0.3, 0.39, 4);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.3, 0.39);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+    t.hear(0.3, 0.39, 20);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("loud road noise that isn't a voice still counts as quiet", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.6, 0.9, 5);
+    t.hear(0.6, 0.3, 5);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("a soft word between the stop and start scores keeps the turn open", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.5, 0.9, 3);
+    t.hear(0.3, 0.1, 4);
+    t.hear(0.3, 0.4);
+    t.hear(0.3, 0.1, 4);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.3, 0.1);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("noise or a cough alone never ends a turn, as none began", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.9, 0.2, 20);
+    t.hear(0.9, 0.9);
+    t.hear(0.1, 0.1, 20);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+  });
+
+  test("cutting the agent off starts a turn, ended by the quiet after it", async () => {
+    const t = setup({});
+    await t.start();
+    t.agentTalks(0);
+    t.hear(0.6, 0.95, 2);
+    expect(t.onBargeIn).toHaveBeenCalledTimes(1);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.1, 0.1, 5);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("the score and the silence can be set", async () => {
+    const t = setup({ stopProbability: 0.2, silenceMs: 700 });
+    await t.start();
+    t.hear(0.5, 0.9, 3);
+    t.hear(0.3, 0.3, 10);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.3, 0.1, 6);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.3, 0.1);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("off unless asked for", async () => {
+    const t = setup();
+    await t.start();
+    t.hear(0.5, 0.9, 5);
+    t.hear(0.1, 0.1, 20);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
   });
 });

@@ -45,7 +45,7 @@ class FakeWS {
 
 function fakeAudio() {
   const log: string[] = [];
-  let onChunk: ((c: string) => void) | undefined;
+  let onChunk: ((c: string, voice?: number) => void) | undefined;
   const audio: PcmAudioIO = {
     async startCapture(cb) {
       log.push('capture');
@@ -59,7 +59,7 @@ function fakeAudio() {
     drained: async () => {},
     close: async () => {},
   };
-  return { audio, log, mic: (c: string) => onChunk?.(c) };
+  return { audio, log, mic: (c: string, voice?: number) => onChunk?.(c, voice) };
 }
 
 const tick = () => act(async () => new Promise(r => setTimeout(r, 0)));
@@ -321,4 +321,33 @@ test('the user tapping during a session: the model is told what they tapped and 
     await run;
   });
   await act(async () => r.unmount());
+});
+
+test('the phone ends the user\'s turn when asked to: a commit after their quiet, and none otherwise', async () => {
+  const run = async (turnEnd?: { stopProbability: number; silenceMs: number }) => {
+    const { audio, mic } = fakeAudio();
+    const model = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS, turnEnd });
+    const stop = new AbortController();
+    const session = { greeting: 'Hi', instructions: '', screen: '', tools: [], voiceInterruptions: 'smart', signal: stop.signal, emit: () => {}, handle: () => {} };
+    const done = model.run(session as unknown as Parameters<typeof model.run>[0]);
+    await new Promise(r => setTimeout(r, 5));
+    const ws = FakeWS.last;
+    ws.server({ type: 'response.done', response: { output: [] } }); // the greeting is over: the mic opens
+    await new Promise(r => setTimeout(r, 5));
+    const chunk = floatToPcm16Base64(new Float32Array(2400).fill(0.1));
+    for (let i = 0; i < 5; i++) mic(chunk, 0.9);
+    for (let i = 0; i < 8; i++) mic(chunk, 0.3);
+    stop.abort();
+    await done;
+    return ws.sent.map(m => m.type).filter(t => t.startsWith('input_audio_buffer'));
+  };
+  const append = 'input_audio_buffer.append';
+  expect(await run({ stopProbability: 0.4, silenceMs: 500 })).toEqual([...Array(10).fill(append), 'input_audio_buffer.commit', ...Array(3).fill(append)]);
+  expect(await run()).toEqual(Array(13).fill(append));
+});
+
+test('ending a turn the server had just ended is harmless', () => {
+  const p = openAIRealtimeProtocol();
+  const error = { code: 'input_audio_buffer_commit_empty', message: 'the input audio buffer holds less than 100 ms of audio' };
+  expect(p.parse({ type: 'error', error })).toEqual([expect.objectContaining({ type: 'error', fatal: false })]);
 });

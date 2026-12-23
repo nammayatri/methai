@@ -7,7 +7,7 @@ import type { PcmAudioIO, RealtimeConnection } from './realtime';
 import type { ToolCallResult } from '../screen/ScreenContextProvider';
 import type { RealtimeVoiceModel } from '../agent/session';
 import type { ToolSpec } from '../agent/llm';
-import { voiceAudio, type VoiceInterruptions } from '../voice/voiceAudio';
+import { voiceAudio, type TurnEnd, type VoiceInterruptions } from '../voice/voiceAudio';
 
 const RATE = 24000; // PcmAudioIO's rate
 
@@ -75,6 +75,8 @@ export interface VoiceAgentProtocol {
   userText?: (text: string) => object[];
   /** A note for the agent without a reply (the screen changed…). */
   context?: (text: string) => object[];
+  /** The app found the end of the user's turn (`turnEnd`): take what they said and answer it. */
+  endTurn?: () => object[];
   /** The live screen changed: refresh the screen in the agent's instructions (no reply). */
   screen?: (description: string) => object[];
   /** The agent was cut off after the user heard `heardMs` of reply `replyId` (cancel, truncate…). */
@@ -95,6 +97,11 @@ export interface VoiceAgentOptions {
   audio: PcmAudioIO;
   /** Overrides the assistant's `voiceInterruptions` for this transport. */
   voiceInterruptions?: VoiceInterruptions;
+  /**
+   * The phone decides when the user's turn is over, instead of the server. Needs a voice detector
+   * (PcmAudioIO passing `voice`) and a protocol with `endTurn`.
+   */
+  turnEnd?: TurnEnd;
   /** For tests / non-RN runtimes. Defaults to the global WebSocket. */
   WebSocketImpl?: any;
 }
@@ -123,12 +130,15 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
       const ws = new WS(conn.url, conn.protocols ?? [], conn.headers ? { headers: conn.headers } : undefined);
       ws.binaryType = 'arraybuffer';
       let cutOff: (() => void) | undefined;
+      let endTurn: (() => void) | undefined;
       const mic = voiceAudio(opts.audio, {
         // Read live from the session, so the user can switch between interrupting and taking turns.
         voiceInterruptions: () => opts.voiceInterruptions ?? session.voiceInterruptions,
         onMicLevel: level => session.emit({ type: 'mic-level', level }),
         onSpeech: () => session.emit({ type: 'user-speaking' }),
         onBargeIn: () => cutOff?.(),
+        turnEnd: protocol.endTurn && opts.turnEnd,
+        onTurnEnd: () => endTurn?.(),
       });
 
       await new Promise<void>((resolve, reject) => {
@@ -208,6 +218,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           reply = null;
         };
 
+        endTurn = () => send(...(protocol.endTurn?.() ?? []));
         cutOff = () => {
           if (muted) return;
           muted = true;

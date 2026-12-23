@@ -38,7 +38,7 @@ export interface OpenAIRealtimeSettings {
   turnDetection?: 'semantic' | 'server';
   /** semantic_vad: how quickly to answer. 'low' gives the user more time. Default 'auto'. */
   eagerness?: 'low' | 'medium' | 'high' | 'auto';
-  /** server_vad: silence that ends the user's turn. Default 600ms. */
+  /** server_vad: silence that ends the user's turn. Default 600ms. With `turnEnd`, the backup when the phone misses it. */
   silenceDurationMs?: number;
 }
 
@@ -137,8 +137,9 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
           }
           // Harmless: cancelling with nothing to cancel, truncating finished audio, and asking for a
           // reply while one is already coming (the user spoke while a tool ran: the model's own turn
-          // detection started the reply first, and that reply answers them).
-          const harmless = /cancel|truncat|already_has_active_response|already in progress/i;
+          // detection started the reply first, and that reply answers them), and ending a turn the
+          // server had just ended itself.
+          const harmless = /cancel|truncat|already_has_active_response|already in progress|commit_empty/i;
           return [{ type: 'error', message: message || 'error', fatal: !harmless.test(`${msg.error?.code ?? ''} ${message}`) }];
         }
         default:
@@ -152,6 +153,8 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
       { type: 'response.create' },
     ],
     context: text => [{ type: 'conversation.item.create', item: { type: 'message', role: 'system', content: [{ type: 'input_text', text }] } }],
+    // The server answers a committed turn by itself, as when it finds the end.
+    endTurn: () => [{ type: 'input_audio_buffer.commit' }],
     // The instructions carry the screen as it was when the session opened; models weigh them over
     // notes added later, so keep them current.
     screen: description => {
