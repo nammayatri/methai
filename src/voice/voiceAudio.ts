@@ -22,6 +22,20 @@ const BARGE_IN_LOUDNESS = 2.5;
 const VOICE_PROBABILITY = 0.5;
 const VOICE_CHUNKS = 2;
 const VOICE_LEVEL = 0.15;
+/**
+ * Ending the user's turn here (`turnEnd`): once they talk, a chunk less likely than this to be a voice is
+ * quiet. Below VOICE_PROBABILITY, so a softly spoken word doesn't end the turn.
+ */
+const STOP_PROBABILITY = 0.4;
+const TURN_SILENCE_MS = 500;
+
+/** When the user's turn is over, decided on the phone by the voice detector. */
+export interface TurnEnd {
+  /** Below this voice probability the user is quiet. Default 0.4. */
+  stopProbability?: number;
+  /** Quiet for this long ends the turn. Default 500 ms. */
+  silenceMs?: number;
+}
 
 /**
  * How the user can cut the agent off by talking:
@@ -41,6 +55,10 @@ export interface VoiceAudioOptions {
   onSpeech?: () => void;
   /** The user talked over the agent ('smart'): its voice has been stopped. */
   onBargeIn?: () => void;
+  /** Find the end of the user's turn here, for `onTurnEnd`. */
+  turnEnd?: TurnEnd;
+  /** The user talked, then went quiet (their last audio has been sent). */
+  onTurnEnd?: () => void;
 }
 
 export interface VoiceAudio {
@@ -69,6 +87,23 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
   let echoRatio = 0;
   let echoSamples = 0;
   let held: string[] = [];
+  // The user's turn, for `turnEnd`: they started talking, and how long they've been quiet since.
+  let inTurn = false;
+  let quietChunks = 0;
+  const quietNeeded = Math.max(1, Math.ceil((opts.turnEnd?.silenceMs ?? TURN_SILENCE_MS) / 100));
+  const stopProbability = opts.turnEnd?.stopProbability ?? STOP_PROBABILITY;
+  const startTurn = () => {
+    inTurn = true;
+    quietChunks = 0;
+  };
+  /** One sent chunk of an open turn. */
+  const followTurn = (quiet: boolean) => {
+    if (!opts.turnEnd || !inTurn) return;
+    quietChunks = quiet ? quietChunks + 1 : 0;
+    if (quietChunks < quietNeeded) return;
+    inTurn = false;
+    opts.onTurnEnd?.();
+  };
   const speaking = () => Date.now() < playingUntil + ECHO_TAIL_MS;
   const mode = () => (typeof opts.voiceInterruptions === 'function' ? opts.voiceInterruptions() : opts.voiceInterruptions);
   const smart = () => mode() === 'smart';
@@ -87,6 +122,7 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
     const said = held;
     held = [];
     for (const chunk of said) send?.(chunk);
+    startTurn();
   };
 
   return {
@@ -105,6 +141,7 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
         if (speaking() && mode() !== 'raw') {
           // Held back so the agent never hears itself; silence keeps its stream in time.
           sendChunk(floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length)));
+          followTurn(true); // a reply began mid-turn: the agent hears silence from here
           if (!smart()) return;
           held.push(chunk);
           if (held.length > HELD_MS / 100) held.shift();
@@ -125,7 +162,11 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
         sendChunk(chunk);
         opts.onMicLevel?.(level);
         loudChunks = talking ? loudChunks + 1 : 0;
-        if (loudChunks === needed) opts.onSpeech?.();
+        if (loudChunks === needed) {
+          startTurn();
+          opts.onSpeech?.();
+        }
+        followTurn(detected ? voice < stopProbability : level < SPEECH_LEVEL);
       });
     },
 

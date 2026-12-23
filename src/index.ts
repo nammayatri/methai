@@ -16,7 +16,7 @@ export type { AssistantEvent, RealtimeControls, RealtimeEvent, RealtimeSession, 
 export { composeTools, confirmBefore, toolTimeout } from './agent/tools';
 export type { ConfirmOptions, RunTool, ToolCall, ToolContext, ToolMiddleware } from './agent/tools';
 export { voiceAudio } from './voice/voiceAudio';
-export type { VoiceAudio, VoiceAudioOptions, VoiceInterruptions } from './voice/voiceAudio';
+export type { TurnEnd, VoiceAudio, VoiceAudioOptions, VoiceInterruptions } from './voice/voiceAudio';
 export { openAIRealtimeModel, openAIRealtimeProtocol } from './providers/realtime';
 export type { OpenAIRealtimeOptions, OpenAIRealtimeSettings, PcmAudioIO, RealtimeConnection } from './providers/realtime';
 export { voiceAgentModel } from './providers/voiceAgent';
