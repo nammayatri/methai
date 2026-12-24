@@ -186,3 +186,83 @@ test('confirm: without being asked first, a later message is not a yes', async (
   });
   await act(async () => r.unmount());
 });
+
+describe('mute', () => {
+  const wait = (ms: number) => act(async () => new Promise(res => setTimeout(res, ms)));
+  const open = async (more: object = {}) => {
+    const t = scriptedTransport();
+    const m = await mount({ greeting: 'Hi', realtime: t.transport, noSpeechTimeoutMs: 40, ...more });
+    await act(async () => void m.assistant.start());
+    await wait(10);
+    const interrupt = jest.fn();
+    t.session().handle({ interrupt });
+    return { ...m, t, interrupt };
+  };
+
+  test('the mute button keeps the session open past the silence timeout, until unmuted', async () => {
+    const { r, assistant, t, interrupt } = await open();
+    await act(async () => {
+      t.session().emit({ type: 'agent-audio', level: 0.5 });
+      assistant.mute();
+      t.session().emit({ type: 'agent-done' });
+    });
+    expect(t.session().muted).toBe(true);
+    expect(interrupt).not.toHaveBeenCalled(); // the user only muted themselves
+    await wait(80);
+    expect(assistant.getStatus()).toMatchObject({ state: 'listening', muted: true });
+    await act(async () => assistant.unmute());
+    expect(t.session().muted).toBe(false);
+    await wait(80);
+    expect(assistant.getStatus()).toMatchObject({ state: 'idle', muted: false });
+    await act(async () => r.unmount());
+  });
+
+  test('away (a call, the background): the agent stops talking and cannot press anything', async () => {
+    const { r, assistant, t, interrupt } = await open();
+    await act(async () => {
+      t.session().emit({ type: 'agent-audio', level: 0.5 });
+      assistant.mute({ away: true });
+    });
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(t.session().away).toBe(true);
+    const press = await t.session().runTool('press_element', { element_id: 'btn_book_ride' });
+    expect(press.isError).toBe(true);
+    expect(r.root.findAllByType(Text).map(x => x.props.children)).toContain('Auto 45 rupees');
+    await act(async () => assistant.unmute());
+    expect(t.session().away).toBe(false);
+    await act(async () => r.unmount());
+  });
+
+  test('a connection lost while muted: no error, still muted, and unmuting starts again', async () => {
+    let runs = 0;
+    const realtime: RealtimeVoiceModel = {
+      run: s => new Promise((resolve, reject) => {
+        runs++;
+        s.signal.addEventListener('abort', () => resolve());
+        if (runs === 1) setTimeout(() => reject(new Error('connection lost')), 30);
+      }),
+    };
+    const { r, assistant } = await mount({ greeting: 'Hi', realtime });
+    await act(async () => void assistant.start());
+    await act(async () => assistant.mute({ away: true }));
+    await wait(60);
+    expect(assistant.getStatus()).toMatchObject({ state: 'idle', muted: true });
+    expect(assistant.getStatus().error).toBeUndefined();
+    await act(async () => assistant.unmute());
+    await wait(10);
+    expect(runs).toBe(2);
+    expect(assistant.getStatus().muted).toBe(false);
+    await act(async () => r.unmount());
+  });
+
+  test('closing while muted leaves nothing muted; there is nothing to mute without a session', async () => {
+    const { r, assistant } = await open();
+    await act(async () => assistant.mute());
+    await act(async () => assistant.toggle());
+    await wait(10);
+    expect(assistant.getStatus()).toMatchObject({ state: 'idle', muted: false });
+    await act(async () => assistant.mute({ away: true }));
+    expect(assistant.getStatus().muted).toBe(false);
+    await act(async () => r.unmount());
+  });
+});

@@ -7,7 +7,7 @@ const chunk = (level: number) =>
   floatToPcm16Base64(new Float32Array(2400).fill((level / 1.6) ** 2));
 const SILENT = chunk(0);
 
-function setup(turnEnd?: TurnEnd, voiceStart?: VoiceStart) {
+function setup(turnEnd?: TurnEnd, voiceStart?: VoiceStart, muted?: () => boolean) {
   let mic: ((c: string, voice?: number) => void) | undefined;
   const flush = jest.fn();
   const audio: PcmAudioIO = {
@@ -30,6 +30,7 @@ function setup(turnEnd?: TurnEnd, voiceStart?: VoiceStart) {
     onSpeech,
     turnEnd,
     voiceStart,
+    muted,
     onTurnEnd,
   });
   return {
@@ -229,4 +230,81 @@ describe("what counts as the user talking can be set", () => {
     t.hear(0.5, 0.9);
     expect(t.onSpeech).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("other people talking nearby, with the phone finding the turns", () => {
+  test("the agent hears silence until the user counts as talking, then their first word too", async () => {
+    const t = setup({}, { level: 0.3 });
+    await t.start();
+    t.hear(0.2, 0.9, 10);
+    expect(t.sent).toEqual(Array(10).fill(SILENT));
+    expect(t.onSpeech).not.toHaveBeenCalled();
+    t.sent.length = 0;
+    t.hear(0.5, 0.9, 2);
+    expect(t.onSpeech).toHaveBeenCalledTimes(1);
+    expect(t.sent).toEqual([SILENT, ...Array(5).fill(chunk(0.2)), chunk(0.5), chunk(0.5)]);
+  });
+
+  test("the agent hears silence again once the turn is over", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.5, 0.9, 3);
+    t.hear(0.05, 0.1, 5);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+    t.sent.length = 0;
+    t.hear(0.1, 0.9, 3);
+    expect(t.sent).toEqual([SILENT, SILENT, SILENT]);
+  });
+
+  test("softer than the user, they end the turn after twice the silence", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.5, 0.9, 5);
+    t.hear(0.25, 0.9, 9);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+    t.hear(0.25, 0.9);
+    expect(t.onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  test("a user whose voice drops for a moment keeps the turn", async () => {
+    const t = setup({});
+    await t.start();
+    t.hear(0.6, 0.9, 5);
+    t.hear(0.25, 0.9, 8);
+    t.hear(0.5, 0.9, 2);
+    t.hear(0.25, 0.9, 8);
+    expect(t.onTurnEnd).not.toHaveBeenCalled();
+  });
+
+  test("without the phone finding the turns, everything is sent", async () => {
+    const t = setup();
+    await t.start();
+    t.hear(0.2, 0.9, 3);
+    expect(t.sent).toEqual(Array(3).fill(chunk(0.2)));
+  });
+});
+
+test("muted: the agent hears silence, and nothing said meanwhile is kept for later", async () => {
+  let muted = false;
+  const t = setup({}, undefined, () => muted);
+  await t.start();
+  t.hear(0.5, 0.9, 3);
+  muted = true;
+  t.sent.length = 0;
+  t.hear(0.6, 0.9, 10);
+  expect(t.sent).toEqual(Array(10).fill(SILENT));
+  expect(t.onTurnEnd).not.toHaveBeenCalled();
+  muted = false;
+  t.sent.length = 0;
+  t.hear(0.5, 0.9, 2);
+  expect(t.sent).toEqual([SILENT, chunk(0.5), chunk(0.5)]);
+});
+
+test("muted: talking over the agent does not cut it off", async () => {
+  const t = setup(undefined, undefined, () => true);
+  await t.start();
+  t.agentTalks(0);
+  t.hear(0.9, 0.9, 5);
+  expect(t.onBargeIn).not.toHaveBeenCalled();
+  expect(t.io.speaking()).toBe(true);
 });

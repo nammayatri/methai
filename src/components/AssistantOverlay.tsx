@@ -51,6 +51,11 @@ export interface AssistantOverlayProps {
    * applies at once, mid-conversation too.
    */
   interruptions?: { value: ConversationStyle; onChange: (value: ConversationStyle) => void };
+  /**
+   * A mute button under the main one while the assistant is active (speech-to-speech voices); the
+   * main button then shows a cross, as it closes the assistant. Pass its texts; {} for English.
+   */
+  mute?: { mutedCaption?: string; muteLabel?: string; unmuteLabel?: string };
   accessibilityLabel?: string;
 }
 
@@ -72,9 +77,10 @@ export function AssistantOverlay({
   captionCharsPerSecond = 15,
   heardCaptions,
   interruptions,
+  mute,
   accessibilityLabel = 'Voice assistant',
 }: AssistantOverlayProps) {
-  const { state, transcript, log, toggle, submitText, available } = useAssistant();
+  const { state, transcript, log, toggle, submitText, available, muted, mute: muteMic, unmute } = useAssistant();
   const { height } = useWindowDimensions();
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState('');
@@ -95,7 +101,8 @@ export function AssistantOverlay({
     : listening || thinking
       ? transcript.trim()
       : '';
-  const caption = speaking ? shownReply : heard;
+  const active = state !== 'idle' || muted;
+  const caption = speaking ? shownReply : muted ? mute?.mutedCaption ?? 'Muted' : heard;
 
   const submit = () => {
     setTyping(false);
@@ -118,7 +125,7 @@ export function AssistantOverlay({
             onLongPress={typeToAsk ? () => setTyping(t => !t) : undefined}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}
-            accessibilityHint={state === 'idle' ? 'Starts the voice assistant' : speaking ? 'Skips the rest of the answer' : 'Ends the conversation'}
+            accessibilityHint={!active ? 'Starts the voice assistant' : speaking ? 'Skips the rest of the answer' : 'Ends the conversation'}
             accessibilityState={{ busy: thinking }}
             hitSlop={8}
             style={({ pressed }) => [
@@ -134,15 +141,36 @@ export function AssistantOverlay({
               pressed && styles.pressed,
             ]}
           >
-            {state === 'listening' && <Pulse color={accent} size={size} />}
-            {thinking ? <Dots color={fg} /> : speaking ? <View style={[styles.stop, { backgroundColor: fg }]} /> : icon ?? <MicGlyph color={fg} />}
+            {listening && !muted && <Pulse color={accent} size={size} />}
+            {thinking ? <Dots color={fg} /> : speaking ? <View style={[styles.stop, { backgroundColor: fg }]} /> : mute && active ? <Cross color={fg} /> : icon ?? <MicGlyph color={fg} />}
           </Pressable>
+          {mute && active && (
+            <Pressable
+              onPress={() => (muted ? unmute() : muteMic())}
+              accessibilityRole="button"
+              accessibilityLabel={muted ? mute.unmuteLabel ?? 'Unmute microphone' : mute.muteLabel ?? 'Mute microphone'}
+              accessibilityState={{ selected: muted }}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.button,
+                styles.mute,
+                { top: size + 10, width: MUTE_SIZE, height: MUTE_SIZE, borderRadius: MUTE_SIZE / 2, backgroundColor: muted ? MUTED_COLOR : '#fff' },
+                left ? { left: 6 } : { right: 6 },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.muteIcon}>
+                <MicGlyph color={muted ? '#fff' : '#111'} />
+                {muted && <View style={[styles.slash, { backgroundColor: '#fff', borderColor: MUTED_COLOR }]} />}
+              </View>
+            </Pressable>
+          )}
           {interruptions && state !== 'idle' && (
             // A wide, see-through frame anchored at the button's edge, so the switch sizes to its
             // labels instead of being squeezed to the button's width.
             <View
               pointerEvents="box-none"
-              style={[styles.switchFrame, { top: size + 8 }, left ? { left: 4, alignItems: 'flex-start' } : { right: 4, alignItems: 'flex-end' }]}
+              style={[styles.switchFrame, { top: size + 8 + (mute ? MUTE_SIZE + 10 : 0) }, left ? { left: 4, alignItems: 'flex-start' } : { right: 4, alignItems: 'flex-end' }]}
             >
               <StyleSwitch value={interruptions.value} onChange={interruptions.onChange} accent={accent} fontFamily={theme.fontFamily} />
             </View>
@@ -296,7 +324,24 @@ function MicGlyph({ color }: { color: string }) {
   );
 }
 
+function Cross({ color }: { color: string }) {
+  return (
+    <View style={styles.cross}>
+      <View style={[styles.crossBar, { backgroundColor: color, transform: [{ rotate: '45deg' }] }]} />
+      <View style={[styles.crossBar, { backgroundColor: color, transform: [{ rotate: '-45deg' }] }]} />
+    </View>
+  );
+}
+
+const MUTE_SIZE = 44;
+const MUTED_COLOR = '#D92D20';
+
 const styles = StyleSheet.create({
+  mute: { position: 'absolute' },
+  muteIcon: { alignItems: 'center', justifyContent: 'center', transform: [{ scale: 0.8 }] },
+  slash: { position: 'absolute', width: 32, height: 5, borderWidth: 1, borderRadius: 3, transform: [{ rotate: '45deg' }] },
+  cross: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
+  crossBar: { position: 'absolute', width: 20, height: 2.5, borderRadius: 2 },
   dock: { position: 'absolute', alignItems: 'center', zIndex: 2147483646 },
   button: {
     alignItems: 'center',

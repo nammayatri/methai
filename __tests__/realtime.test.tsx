@@ -342,7 +342,7 @@ test('the phone ends the user\'s turn when asked to: a commit after their quiet,
     return ws.sent.map(m => m.type).filter(t => t.startsWith('input_audio_buffer'));
   };
   const append = 'input_audio_buffer.append';
-  expect(await run({ stopProbability: 0.4, silenceMs: 500 })).toEqual([...Array(10).fill(append), 'input_audio_buffer.commit', ...Array(3).fill(append)]);
+  expect(await run({ stopProbability: 0.4, silenceMs: 500 })).toEqual([...Array(11).fill(append), 'input_audio_buffer.commit', ...Array(3).fill(append)]);
   expect(await run()).toEqual(Array(13).fill(append));
 });
 

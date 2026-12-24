@@ -149,6 +149,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
         turnEnd: protocol.endTurn && opts.turnEnd,
         voiceStart: opts.voiceStart,
         onTurnEnd: () => listening && endTurn?.(),
+        muted: () => session.muted ?? false,
       });
 
       await new Promise<void>((resolve, reject) => {
@@ -297,7 +298,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               break;
             case 'audio': {
               if (muted && event.replyId && event.replyId !== reply?.id) muted = false; // a new reply
-              if (muted || !event.base64) break;
+              if (muted || session.away || !event.base64) break;
               const pcm = convert(event.base64, outRate, RATE);
               if (!reply || (event.replyId && event.replyId !== reply.id)) reply = { id: event.replyId, startedAt: Date.now(), queuedMs: 0 };
               // PCM16 mono 24 kHz: 48 bytes per ms, 4 base64 characters per 3 bytes.

@@ -239,12 +239,17 @@ export interface AssistantStatus {
   transcript: string;
   /** The conversation so far, oldest first (kept across resumed sessions). */
   log: AssistantMessage[];
+  /**
+   * The user's mic is muted (speech-to-speech voices). Stays on until they unmute, also when the
+   * connection is lost meanwhile: unmuting then starts a session that picks the conversation up.
+   */
+  muted: boolean;
   error?: string;
 }
 
 /** Voice-first assistant: greet → listen → act on the screen → speak → (listen again…) → idle. */
 export class VoiceAssistant {
-  private status: AssistantStatus = { state: 'idle', transcript: '', log: [] };
+  private status: AssistantStatus = { state: 'idle', transcript: '', log: [], muted: false };
   /** The model whose history is a clean, finished exchange that a new session can continue. */
   /** The live conversation, and the screen as the model last saw it (to notice the user's own taps). */
   private conversation: { model: AgentModel; endedAt: number; lastScreen: string } | null = null;
@@ -260,6 +265,10 @@ export class VoiceAssistant {
   /** Spoken progress updates still playing while the agent works; answers wait for them. */
   private progressSpeech: Promise<void> = Promise.resolve();
   private listeners = new Set<(s: AssistantStatus) => void>();
+  /** Muted by `mute({ away: true })`: the agent keeps quiet and doesn't act either. */
+  private away = false;
+  /** A running speech-to-speech session's timeout for the user's turn follows the mute. */
+  private onMuteChange: (() => void) | null = null;
   /** This session: its number, the user's turns and last words (for tool middleware), and why it ended. */
   private sessionId = 0;
   private userTurns = 0;
@@ -317,7 +326,8 @@ export class VoiceAssistant {
    * otherwise → end the session.
    */
   toggle(): void {
-    if (!this.abort) void this.start();
+    if (!this.abort && this.status.muted) this.cancel();
+    else if (!this.abort) void this.start();
     else if (this.status.state === 'speaking' && this.interruptHandler) this.interrupt();
     else this.cancel();
   }
@@ -341,7 +351,31 @@ export class VoiceAssistant {
   }
 
   cancel(): void {
+    this.away = false;
+    this.set({ muted: false });
     this.endWith('user');
+  }
+
+  /**
+   * Mutes the user's mic while a speech-to-speech session runs. `away` (a phone call, the app in the
+   * background) also stops the agent's voice and its actions, until the user unmutes.
+   */
+  mute({ away = false }: { away?: boolean } = {}): void {
+    const config = this.config;
+    if (!this.abort || !config || !('realtime' in config)) return;
+    this.away ||= away;
+    this.set({ muted: true });
+    this.onMuteChange?.();
+    if (away && (this.status.state === 'speaking' || this.status.state === 'greeting')) this.interrupt();
+  }
+
+  /** Listens to the user again, in a new session if the muted one was lost. */
+  unmute(): void {
+    if (!this.status.muted) return;
+    this.away = false;
+    this.set({ muted: false });
+    if (this.abort) this.onMuteChange?.();
+    else void this.start();
   }
 
   private endWith(reason: SessionEndReason) {
@@ -517,10 +551,11 @@ export class VoiceAssistant {
     this.userTurns = 0;
     this.lastUserText = '';
     this.endReason = undefined;
+    this.away = false;
     const runTool = this.toolRunner(config);
     this.trace({ type: 'session-start', kind: 'realtime' in config ? 'realtime' : 'chat', resumed: resumed || remembered });
     this.controller.setActive(true);
-    this.set({ state: 'greeting', transcript: '', error: undefined, ...(!resumed && { log: [] }) });
+    this.set({ state: 'greeting', transcript: '', muted: false, error: undefined, ...(!resumed && { log: [] }) });
     this.interruptHandler = null;
     this.progressSpeech = Promise.resolve();
     try {
@@ -657,14 +692,16 @@ export class VoiceAssistant {
     } catch (e: any) {
       if (!signal.aborted) {
         this.endReason ??= 'error';
-        this.set({ error: e?.message ?? String(e) });
+        // Lost while muted: the user isn't using it now, and unmuting reconnects.
+        if (!this.status.muted) this.set({ error: e?.message ?? String(e) });
       }
     } finally {
       if (this.conversation) this.conversation = { ...this.conversation, endedAt: Date.now() };
       this.abort = null;
       this.interruptHandler = null;
       this.controller.setActive(false);
-      this.set({ state: 'idle' });
+      // Muted stays (see AssistantStatus.muted), unless the conversation was over.
+      this.set({ state: 'idle', ...(this.endReason === 'stop-phrase' && { muted: false }) });
       this.trace({ type: 'session-end', reason: this.endReason ?? (signal.aborted ? 'user' : 'agent'), ...(this.status.error && { error: this.status.error }) });
     }
   }
@@ -699,6 +736,7 @@ export class VoiceAssistant {
     /** The user's turn: wait for them, up to the timeout that fits where the conversation is. */
     const awaitUser = () => {
       clear();
+      if (this.status.muted) return;
       const ms =
         this.userTurns === 0
           ? config.noSpeechTimeoutMs ?? 8000
@@ -754,6 +792,10 @@ export class VoiceAssistant {
       tapReport ??= reportTaps();
     });
 
+    this.onMuteChange = () => {
+      if (this.status.state === 'listening') awaitUser();
+    };
+
     // What the user last typed: some transports repeat it back as the user's words (not a new turn).
     let lastTyped = '';
     /** A typed request: the same turn as a spoken one, sent as text. */
@@ -779,7 +821,14 @@ export class VoiceAssistant {
         get voiceInterruptions() {
           return assistant.config?.voiceInterruptions ?? 'smart';
         },
+        get muted() {
+          return assistant.status.muted;
+        },
+        get away() {
+          return assistant.away;
+        },
         runTool: async (name, input) => {
+          if (this.away) return { isError: true, content: 'Not done: the user is away from the app. Ask them again when they are back.' };
           clear();
           toolsRunning++;
           this.set({ state: 'thinking' });
@@ -860,6 +909,7 @@ export class VoiceAssistant {
       clear();
       offTaps();
       this.realtimeText = null;
+      this.onMuteChange = null;
     }
   }
 }
