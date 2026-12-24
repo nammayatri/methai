@@ -3,6 +3,7 @@ pub mod chat;
 pub mod health;
 pub mod instructions;
 pub mod models;
+pub mod past_locations;
 pub mod realtime;
 pub mod session;
 pub mod turns;
