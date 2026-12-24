@@ -91,7 +91,7 @@ export interface ConfirmationGuardOptions {
   question?: (label: string) => string;
 }
 
-const NEGATIVE = /^\s*(no|nope|nah|don'?t|do not|wait|stop|not now|never ?mind|cancel that)\b/i;
+const NEGATIVE = /\b(no|nope|nah|don'?t|do not|wait|stop|not now|never ?mind|cancel that)\b/i;
 const MAX_BLOCKED = 2;
 
 /**
@@ -101,7 +101,9 @@ const MAX_BLOCKED = 2;
  * ask a model to confirm; only this guarantees it.
  */
 export function withConfirmationGuard(model: AgentModel, opts: ConfirmationGuardOptions): AgentModel {
-  const isConfirming = opts.isConfirming ?? ((reply: string) => reply.trim().length > 0 && !NEGATIVE.test(reply));
+  const isConfirming =
+    opts.isConfirming ??
+    ((reply: string) => reply.trim().length > 0 && !NEGATIVE.test(reply.replace(/\b(no problem|no worries|no rush|don't wait)\b/gi, '')));
   const question = opts.question ?? ((label: string) => `Should I go ahead with ${label}?`);
   // The control the user's yes covers, and the control last blocked on. A yes for one
   // sensitive control never authorizes a different one (or several at once).

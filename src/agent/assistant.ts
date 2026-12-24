@@ -452,6 +452,7 @@ export class VoiceAssistant {
    * `onCut` hears how much was said when the user cut it off.
    */
   private async speak(voice: VoiceIO, text: string, signal: AbortSignal, onCut?: (heard?: string) => void): Promise<void> {
+    if (signal.aborted) return; // cancelled while start() was awaiting: say nothing, log nothing
     this.addToLog('assistant', text);
     const offLevel = voice.onSpeakingLevel?.(level => this.controller.reportVoice('speaking', level));
     const speech = new AbortController();

@@ -94,21 +94,33 @@ const marksNavItem = (p: any) =>
 function isNavigationItem(provider: Fiber): boolean {
   let count = 0;
   let marked = false;
-  // Fibers inside a marked tab's subtree travel with `inside: true`.
+  // First pass (bounded): the marked fibers and their ancestors. A custom tab item whose
+  // pressable wraps the marked element is still a tab item, not a screen.
+  const ancestorsOfMarked = new Set<Fiber>();
+  const scan: Fiber[] = provider.child ? [provider.child] : [];
+  while (scan.length) {
+    const f = scan.pop()!;
+    if (++count > NAV_ITEM_MAX_FIBERS) return false;
+    if (marksNavItem(f.memoizedProps)) {
+      marked = true;
+      for (let n: Fiber | null = f; n && n !== provider; n = n.return) ancestorsOfMarked.add(n);
+    }
+    if (f.sibling) scan.push(f.sibling);
+    if (f.child) scan.push(f.child);
+  }
+  if (!marked) return false;
+  // Fibers inside a marked tab's subtree travel with `inside: true`. An interactive control
+  // outside both means this subtree is a screen (a small screen with a segmented control
+  // would otherwise pass as a tab item).
   const stack: { f: Fiber; inside: boolean }[] = provider.child ? [{ f: provider.child, inside: false }] : [];
   while (stack.length) {
     const { f, inside } = stack.pop()!;
-    if (++count > NAV_ITEM_MAX_FIBERS) return false;
-    const isMarked = marksNavItem(f.memoizedProps);
-    if (isMarked) marked = true;
-    const here = inside || isMarked;
-    // An interactive control outside the marked tab means this subtree is a screen.
-    // (A small screen with a segmented control would otherwise pass as a tab item.)
-    if (!here && interactiveKind(f)) return false;
+    if (!inside && !ancestorsOfMarked.has(f) && interactiveKind(f)) return false;
+    const here = inside || marksNavItem(f.memoizedProps);
     if (f.sibling) stack.push({ f: f.sibling, inside });
     if (f.child) stack.push({ f: f.child, inside: here });
   }
-  return marked;
+  return true;
 }
 
 /** Subtrees that are mounted but not visible / not reachable by the user. */
@@ -318,7 +330,7 @@ function truncate(s: string | undefined, max: number): string | undefined {
 
 /** Inputs whose value must never reach the model: passwords, PINs and one-time codes. */
 const SECURE_TEXT_CONTENT = new Set(['oneTimeCode', 'password', 'newPassword']);
-const SECURE_AUTOCOMPLETE = new Set(['sms-otp', 'password', 'new-password']);
+const SECURE_AUTOCOMPLETE = new Set(['sms-otp', 'password', 'new-password', 'one-time-code', 'current-password']);
 const isSecureInput = (p: any): boolean =>
   p.secureTextEntry === true || SECURE_TEXT_CONTENT.has(p.textContentType) || SECURE_AUTOCOMPLETE.has(p.autoComplete);
 

@@ -40,7 +40,10 @@ const AFFIRMATIVE = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|boo
  * Prompts can ask a model to confirm; only this guarantees it, for any kind of assistant.
  */
 export function confirmBefore(opts: ConfirmOptions): ToolMiddleware {
-  const isConfirming = opts.isConfirming ?? ((reply: string) => AFFIRMATIVE.test(reply) && !NEGATIVE.test(reply));
+  // "no problem" / "don't wait" are agreements, not refusals: strip them before negating.
+  const isConfirming =
+    opts.isConfirming ??
+    ((reply: string) => AFFIRMATIVE.test(reply) && !NEGATIVE.test(reply.replace(/\b(no problem|no worries|no rush|don't wait)\b/gi, '')));
   // When the agent was last refused (and so asked) about each control, and the reply that
   // already allowed a press, as session:turn. A yes counts only as the immediate next turn
   // after being asked, and only for the control that was asked about.

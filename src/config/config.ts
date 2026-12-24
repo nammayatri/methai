@@ -141,10 +141,13 @@ const finiteCount = (positive = false): Check => (v, path, errors) => {
 const secureUrl = (secure: string, plain: string): Check => (v, path, errors) => {
   if (v === undefined) return;
   if (typeof v !== 'string') return void is('string')(v, path, errors);
+  // A backslash is a path separator to URL parsers but not to the host split below
+  // (http://evil.com\@localhost/ would otherwise pose as localhost).
+  if (v.includes('\\')) return void errors.push(`${path} is not a URL: ${v}`);
   const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)/i.exec(v.trim());
   if (!m) return void errors.push(`${path} is not a URL: ${v}`);
   const hostPort = m[2].split('@').pop() ?? '';
-  const host = hostPort.startsWith('[') ? hostPort.split(']')[0] + ']' : hostPort.split(':')[0];
+  const host = (hostPort.startsWith('[') ? hostPort.split(']')[0] + ']' : hostPort.split(':')[0]).toLowerCase();
   const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
   if (`${m[1].toLowerCase()}:` !== secure && !(local && `${m[1].toLowerCase()}:` === plain)) {
     errors.push(`${path} must use ${secure} (${plain} only on localhost): ${v}`);

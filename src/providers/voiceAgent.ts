@@ -333,12 +333,15 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               break;
             case 'user-speaking':
               // The server heard the user talk over the agent and stopped its reply (if the app cut
-              // in first, this confirms it: the next audio is a new reply).
+              // in first, this confirms it: the next audio is a new reply). A reply cut here keeps
+              // muted set (its trailing chunks are dropped by the audio case); only a reply with a
+              // different id, or the final transcript below, unmutes again.
               if (!muted && reply) {
                 stopReply();
+                muted = true;
                 session.emit({ type: 'interrupted' });
               } else mic.flush();
-              muted = false;
+              if (cutReplyId === undefined) muted = false;
               session.emit({ type: 'user-speaking' });
               break;
             case 'tool-calls':

@@ -50,6 +50,27 @@ test('S5: a small unfocused screen is hidden even when it contains a selected ta
   await act(async () => renderer.unmount());
 });
 
+test('S5b: a tab item whose pressable wraps the marked element stays visible', async () => {
+  const { renderer, controller } = await mount(
+    <View>
+      <NavigationContext.Provider value={nav(false)}>
+        <Pressable accessibilityLabel="Custom tab" onPress={() => {}}>
+          <View accessibilityState={{ selected: true }}>
+            <Text>CustomTab</Text>
+          </View>
+        </Pressable>
+      </NavigationContext.Provider>
+      <NavigationContext.Provider value={nav(true)}>
+        <Button title="Home screen button" onPress={() => {}} />
+      </NavigationContext.Provider>
+    </View>,
+  );
+  const labels = controller.captureSync().elements.map(e => e.label);
+  expect(labels).toContain('Custom tab');
+  expect(labels).toContain('Home screen button');
+  await act(async () => renderer.unmount());
+});
+
 test('S3: one-time-code inputs are treated as secure (value hidden from the model)', async () => {
   const { renderer, controller } = await mount(
     <View>
@@ -85,6 +106,22 @@ test('S1: run_screen_action args are validated against the declared parameters s
   const good = await controller.executeToolCall('run_screen_action', { element_id: 'action_delete_account', args: { scope: 'saved' } }, { measure: false });
   expect(good.isError).toBe(false);
   expect(ran).toEqual([{ scope: 'saved' }]);
+  // additionalProperties:false without properties still rejects unknown args; enum/integer enforced.
+  const ran2: unknown[] = [];
+  const r2 = await mount(
+    <AIScreenAction
+      name="wipe_cache"
+      description="Wipes the cache"
+      parameters={{ type: 'object', additionalProperties: false, properties: { level: { type: 'integer', enum: [1, 2] } } }}
+      onRun={args => ran2.push(args)}
+    />,
+  );
+  expect((await r2.controller.executeToolCall('run_screen_action', { element_id: 'action_wipe_cache', args: { path: '/x' } }, { measure: false })).isError).toBe(true);
+  expect((await r2.controller.executeToolCall('run_screen_action', { element_id: 'action_wipe_cache', args: { level: 3 } }, { measure: false })).isError).toBe(true);
+  expect((await r2.controller.executeToolCall('run_screen_action', { element_id: 'action_wipe_cache', args: { level: 1.5 } }, { measure: false })).isError).toBe(true);
+  expect((await r2.controller.executeToolCall('run_screen_action', { element_id: 'action_wipe_cache', args: { level: 2 } }, { measure: false })).isError).toBe(false);
+  expect(ran2).toEqual([{ level: 2 }]);
+  await act(async () => r2.renderer.unmount());
   await act(async () => renderer.unmount());
 });
 

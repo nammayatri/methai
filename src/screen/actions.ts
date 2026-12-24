@@ -41,18 +41,19 @@ function argsProblem(parameters: unknown, args: Record<string, unknown>): string
   if (!parameters || typeof parameters !== 'object') return undefined;
   const p = parameters as any;
   const required: string[] = Array.isArray(p.required) ? p.required : [];
-  for (const k of required) if (!(k in args)) return `Missing required argument "${k}".`;
-  const props = p.properties && typeof p.properties === 'object' ? p.properties : undefined;
-  if (!props) return undefined;
+  for (const k of required) if (!Object.prototype.hasOwnProperty.call(args, k)) return `Missing required argument "${k}".`;
+  const props = (p.properties && typeof p.properties === 'object' ? p.properties : {}) as Record<string, any>;
   for (const [k, v] of Object.entries(args)) {
     const spec = props[k] as any;
     if (!spec) {
       if (p.additionalProperties === false) return `Unknown argument "${k}".`;
       continue;
     }
+    if (Array.isArray(spec?.enum) && !spec.enum.includes(v)) return `Argument "${k}" should be one of ${JSON.stringify(spec.enum)}.`;
     const t = spec?.type;
     if (t === 'string' && typeof v !== 'string') return `Argument "${k}" should be a string.`;
-    if (t === 'number' && typeof v !== 'number') return `Argument "${k}" should be a number.`;
+    if (t === 'integer' && (typeof v !== 'number' || !Number.isInteger(v))) return `Argument "${k}" should be an integer.`;
+    if (t === 'number' && (typeof v !== 'number' || !Number.isFinite(v))) return `Argument "${k}" should be a number.`;
     if (t === 'boolean' && typeof v !== 'boolean') return `Argument "${k}" should be a boolean.`;
     if (t === 'object' && (typeof v !== 'object' || v === null || Array.isArray(v))) return `Argument "${k}" should be an object.`;
     if (t === 'array' && !Array.isArray(v)) return `Argument "${k}" should be an array.`;

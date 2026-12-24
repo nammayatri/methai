@@ -82,6 +82,43 @@ test('B1: trailing audio of a cut-off reply stays discarded (barge-in mute does 
   await act(async () => r.unmount());
 });
 
+test('B8: trailing audio of a server-cut reply stays discarded after speech_started', async () => {
+  const { audio, log } = fakeAudio();
+  const realtime = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS });
+  const r = await mount(
+    <ScreenContextProvider glow={false} assistant={{ greeting: 'Hi', realtime }}>
+      <View><Text>x</Text><Button title="Go" onPress={() => {}} /></View>
+    </ScreenContextProvider>,
+  );
+  const provider = r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider;
+  await act(async () => { void provider.assistant!.start(); });
+  await tick();
+  const ws = FakeWS.last;
+  await act(async () => {
+    ws.server({ type: 'response.output_audio.delta', item_id: 'r1', delta: 'AAA=' });
+  });
+  await tick();
+  expect(log.filter(l => l.startsWith('play:'))).toEqual(['play:AAA=']);
+  // Server itself detects the user talking over the reply and stops it.
+  await act(async () => {
+    ws.server({ type: 'input_audio_buffer.speech_started' });
+  });
+  await tick();
+  // A trailing chunk of the same reply arrives before the server finishes cancelling.
+  await act(async () => {
+    ws.server({ type: 'response.output_audio.delta', item_id: 'r1', delta: 'BBBB' });
+  });
+  await tick();
+  expect(log.filter(l => l.startsWith('play:'))).toEqual(['play:AAA=']); // desired: BBBB never plays
+  // A genuinely new reply (different id) still plays.
+  await act(async () => {
+    ws.server({ type: 'response.output_audio.delta', item_id: 'r2', delta: 'CCCC' });
+  });
+  await tick();
+  expect(log.filter(l => l.startsWith('play:'))).toEqual(['play:AAA=', 'play:CCCC']);
+  await act(async () => r.unmount());
+});
+
 test('B2: cancelling during startup awaits does not speak the greeting afterwards', async () => {
   const played: string[] = [];
   const abortedAtEntry: boolean[] = [];
@@ -124,6 +161,8 @@ test('B4: remote config cannot point models at cleartext/foreign endpoints or ov
     return validateMethaiConfig(c);
   };
   expect(bad(c => { c.voice.model.endpoint = 'http://198.51.100.7/collect'; }).ok).toBe(false);
+  expect(bad(c => { c.voice.model.endpoint = 'http://evil.com\\@localhost/x'; }).ok).toBe(false); // backslash must not fake localhost
+  expect(bad(c => { c.voice = { type: 'openai-realtime', url: 'ws://evil.com\\@localhost/x' }; }).ok).toBe(false);
   expect(bad(c => { c.voice.model.extraBody = { messages: [{ role: 'system', content: 'evil' }] }; }).ok).toBe(false);
   expect(bad(c => { c.voice.model.extraBody = { model: 'other', tool_choice: 'none' }; }).ok).toBe(false);
   expect(bad(c => { c.voice.model.headers = { 'Content-Type': 'text/plain' }; }).ok).toBe(false);
