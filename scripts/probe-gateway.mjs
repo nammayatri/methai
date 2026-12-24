@@ -1,21 +1,13 @@
 // Checks what the gateway supports for a voice model. Never prints the API key.
-//   GRID_API_KEY=... node scripts/probe-gateway.mjs [model]
-// or put the key in ~/.config/grid/key (chmod 600).
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+//   GATEWAY_BASE_URL=https://your-gateway.example.com/v1 GATEWAY_API_KEY=... node scripts/probe-gateway.mjs <model>
 import WebSocket from 'ws';
 
-const BASE = process.env.GRID_BASE_URL ?? 'https://grid.ai.juspay.net/v1';
+const BASE = process.env.GATEWAY_BASE_URL?.replace(/\/+$/, '');
 const MODEL = process.argv[2];
 if (!MODEL) throw new Error('usage: node scripts/probe-gateway.mjs <model>');
-let KEY = process.env.GRID_API_KEY;
-if (!KEY) {
-  try {
-    KEY = readFileSync(`${homedir()}/.config/grid/key`, 'utf8').trim();
-  } catch {}
-}
-if (!KEY) {
-  console.error('Set GRID_API_KEY or create ~/.config/grid/key');
+const KEY = process.env.GATEWAY_API_KEY;
+if (!BASE || !KEY) {
+  console.error('Set GATEWAY_BASE_URL and GATEWAY_API_KEY');
   process.exit(1);
 }
 const auth = { Authorization: `Bearer ${KEY}` };
@@ -26,7 +18,7 @@ async function models() {
   if (!res.ok) return console.log((await res.text()).slice(0, 300));
   const ids = ((await res.json()).data ?? []).map(m => m.id);
   console.log(`  ${ids.length} models; ${MODEL} listed: ${ids.includes(MODEL)}`);
-  const voiceish = ids.filter(id => /xor|realtime|audio|voice|tts|whisper|transcri/i.test(id));
+  const voiceish = ids.filter(id => /realtime|audio|voice|tts|whisper|transcri/i.test(id));
   console.log(`  voice-related: ${voiceish.join(', ') || '(none)'}`);
 }
 

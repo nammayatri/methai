@@ -452,11 +452,11 @@ const realtime = openAIRealtimeModel({
 <ScreenContextProvider assistant={{ greeting: 'How can I help?', realtime }}>
 ```
 
-Check what your gateway and model support first (the key is read from the environment or from
-`~/.config/grid/key` and never printed):
+Check what your gateway and model support first (the URL and key are read from the environment; the
+key is never printed):
 
 ```sh
-node scripts/probe-gateway.mjs <model>
+GATEWAY_BASE_URL=https://your-gateway.example.com/v1 GATEWAY_API_KEY=... node scripts/probe-gateway.mjs <model>
 ```
 
 It reports whether the model is listed, whether `/v1/realtime` accepts it in the GA or beta shape,

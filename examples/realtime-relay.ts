@@ -1,10 +1,11 @@
 // Backend WebSocket relay: the app connects here, the relay connects to the gateway's
 // /v1/realtime with the API key. The key never reaches the app.
-//   GRID_API_KEY=... npx tsx examples/realtime-relay.ts
+//   GATEWAY_REALTIME_URL=wss://your-gateway.example.com/v1/realtime GATEWAY_API_KEY=... GATEWAY_REALTIME_MODEL=... npx tsx examples/realtime-relay.ts
 import WebSocket, { WebSocketServer } from 'ws';
 
-const GATEWAY = process.env.GRID_REALTIME_URL ?? 'wss://grid.ai.juspay.net/v1/realtime';
-const MODEL = process.env.GRID_REALTIME_MODEL ?? ''; // the realtime model to open
+const GATEWAY = process.env.GATEWAY_REALTIME_URL;
+if (!GATEWAY) throw new Error('Set GATEWAY_REALTIME_URL');
+const MODEL = process.env.GATEWAY_REALTIME_MODEL ?? ''; // the realtime model to open
 const PORT = Number(process.env.PORT ?? 8787);
 
 const server = new WebSocketServer({ port: PORT });
@@ -12,7 +13,7 @@ const server = new WebSocketServer({ port: PORT });
 server.on('connection', (client, req) => {
   // Authenticate your own app users here (session cookie / token in req.headers) before relaying.
   const upstream = new WebSocket(`${GATEWAY}?model=${encodeURIComponent(MODEL)}`, {
-    headers: { Authorization: `Bearer ${process.env.GRID_API_KEY}` },
+    headers: { Authorization: `Bearer ${process.env.GATEWAY_API_KEY}` },
   });
   const pending: WebSocket.RawData[] = [];
 
