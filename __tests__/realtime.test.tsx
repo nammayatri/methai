@@ -351,3 +351,75 @@ test('ending a turn the server had just ended is harmless', () => {
   const error = { code: 'input_audio_buffer_commit_empty', message: 'the input audio buffer holds less than 100 ms of audio' };
   expect(p.parse({ type: 'error', error })).toEqual([expect.objectContaining({ type: 'error', fatal: false })]);
 });
+
+describe('the mic during the greeting', () => {
+  const start = async (micDuringGreeting?: boolean) => {
+    const { audio, log, mic } = fakeAudio();
+    const model = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS, turnEnd: {}, micDuringGreeting });
+    const stop = new AbortController();
+    const events: string[] = [];
+    const session = { greeting: 'Hi', instructions: '', screen: '', tools: [], voiceInterruptions: 'smart', signal: stop.signal, emit: (e: { type: string }) => events.push(e.type), handle: () => {} };
+    const done = model.run(session as unknown as Parameters<typeof model.run>[0]);
+    await new Promise(r => setTimeout(r, 5));
+    const ws = FakeWS.last;
+    const level = (l: number) => floatToPcm16Base64(new Float32Array(2400).fill((l / 1.6) ** 2));
+    return {
+      ws, log, events, done, stop,
+      hear: (l: number, voice: number, times: number) => { for (let i = 0; i < times; i++) mic(level(l), voice); },
+      greets: () => ws.server({ type: 'response.output_audio.delta', item_id: 'g', delta: floatToPcm16Base64(new Float32Array(72000).fill((0.6 / 1.6) ** 2)) }),
+      sent: (type: string) => ws.sent.filter(m => m.type === type).length,
+    };
+  };
+  const APPEND = 'input_audio_buffer.append';
+  const COMMIT = 'input_audio_buffer.commit';
+
+  test('off by default: the mic opens after the greeting', async () => {
+    const t = await start();
+    expect(t.log).toEqual([]);
+    t.stop.abort();
+    await t.done;
+  });
+
+  test('talking over the greeting stops it, and those words are sent and answered', async () => {
+    const t = await start(true);
+    expect(t.log).toEqual(['capture']);
+    t.greets();
+    t.hear(0.1, 0.1, 12); // its echo, quiet
+    expect(t.sent(APPEND)).toBe(0);
+    t.hear(0.6, 0.95, 2);
+    expect(t.log).toContain('flush');
+    expect(t.events).toContain('interrupted');
+    expect(t.sent('response.cancel')).toBe(1);
+    expect(t.sent(APPEND)).toBeGreaterThanOrEqual(2);
+    t.hear(0.1, 0.1, 5);
+    expect(t.sent(COMMIT)).toBe(1);
+    t.stop.abort();
+    await t.done;
+  });
+
+  test('talk and noise before the greeting starts are not sent, and start no turn', async () => {
+    const t = await start(true);
+    t.hear(0.6, 0.95, 5);
+    t.hear(0.1, 0.1, 10);
+    expect(t.sent(APPEND) + t.sent(COMMIT)).toBe(0);
+    expect(t.events).not.toContain('user-speaking');
+    t.stop.abort();
+    await t.done;
+  });
+
+  test('closed while the mic is still opening: it is turned off again', async () => {
+    const calls: string[] = [];
+    let opened!: () => void;
+    const audio: PcmAudioIO = { startCapture: () => new Promise(r => (opened = () => { calls.push('on'); r(); })), stopCapture: async () => { calls.push('off'); }, play: () => {}, flush: () => {}, drained: async () => {}, close: async () => {} };
+    const model = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS, micDuringGreeting: true });
+    const stop = new AbortController();
+    const session = { greeting: 'Hi', instructions: '', screen: '', tools: [], voiceInterruptions: 'smart', signal: stop.signal, emit: () => {}, handle: () => {} };
+    const done = model.run(session as unknown as Parameters<typeof model.run>[0]);
+    await new Promise(r => setTimeout(r, 5));
+    stop.abort();
+    await done;
+    opened();
+    await new Promise(r => setTimeout(r, 0));
+    expect(calls.at(-1)).toBe('off');
+  });
+});

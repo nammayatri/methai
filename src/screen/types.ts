@@ -44,6 +44,8 @@ export interface ScreenElement {
   bounds?: Bounds;
   /** Mounted but outside the window (scrolled away). It can still be pressed without scrolling. */
   offscreen?: boolean;
+  /** How far outside the window it is, in px. */
+  offscreenBy?: number;
 }
 
 export interface ScreenSnapshot {
@@ -53,6 +55,8 @@ export interface ScreenSnapshot {
   elements: ScreenElement[];
   /** Visible non-interactive text (headings, messages, errors), in tree order. */
   texts: string[];
+  /** Text that is mounted but outside the window: the user can't see it until it is scrolled to. */
+  offscreenTexts?: string[];
   /** True when a spinner or busy element is showing: the screen is still loading. */
   loading?: boolean;
   /** Sections marked loading with <AIBusy when>, by label ("ride options"); waited for after actions. */

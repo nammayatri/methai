@@ -7,11 +7,18 @@ import type { ActionType, CaptureOptions, ElementKind, ScreenElement, ScreenSnap
 export interface ElementEntry {
   element: ScreenElement;
   fiber: Fiber;
+  /**
+   * The same button's inner components, outermost first. A finger presses the last one; an outer
+   * `onPress` may take something other than a press event (a row's `onPress(reason)`).
+   */
+  inner?: Fiber[];
 }
 
 export interface Extraction {
   snapshot: ScreenSnapshot;
   entries: Map<string, ElementEntry>;
+  /** The native view of each of `snapshot.texts`, in the same order. */
+  textHosts: (Fiber | null)[];
 }
 
 interface Annotation {
@@ -45,6 +52,7 @@ function textHostOf(fiber: Fiber): Fiber | null {
 interface Draft {
   kind: ElementKind;
   fiber: Fiber;
+  inner?: Fiber[];
   props: any;
   text: TextPiece[];
   iconName?: string;
@@ -258,6 +266,10 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
     // a Pressable): the inner one often carries the real label ("Mini, ₹120, capacity 4") while
     // the outer only has a title. Its explicit label and hint win over the outer's fallbacks.
     adoptLabel(owner, fiber.memoizedProps);
+    if (kind === 'button' && owner.kind === 'button') {
+      (owner.inner ??= []).push(fiber);
+      if (fiber.memoizedProps.disabled === true) owner.props = { ...owner.props, disabled: true };
+    }
   }
 
   walk(fiber.child, state, current, chain, depth + 1);
@@ -389,15 +401,17 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
     used.set(baseId, n);
     el.id = n === 1 ? baseId : `${baseId}_${n}`;
     elements.push(el);
-    entries.set(el.id, { element: el, fiber: d.fiber });
+    entries.set(el.id, { element: el, fiber: d.fiber, inner: d.inner });
   }
 
   // Keep repeats ("0" for each product's quantity carries meaning); drop only immediate duplicates.
   const texts: string[] = [];
+  const textHosts: (Fiber | null)[] = [];
   for (const piece of state.texts) {
     const text = str(piece.text.replace(/\s+/g, ' '));
     if (!text || text === texts[texts.length - 1]) continue;
     texts.push(truncate(text, maxLen)!);
+    textHosts.push(piece.host);
     if (texts.length >= maxTexts) break;
   }
 
@@ -411,5 +425,6 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
   return {
     snapshot: { screen, capturedAt: Date.now(), elements, texts, ...(state.loading && { loading: true }), ...(state.busy.length && { busy: state.busy }) },
     entries,
+    textHosts,
   };
 }

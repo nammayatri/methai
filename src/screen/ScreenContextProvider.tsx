@@ -7,7 +7,7 @@ import { extract, type Extraction } from './extract';
 import { currentRootOf, fiberOfInstance, type Fiber } from './fiber';
 import { formatSnapshot, parseArgs, SCROLL_TOOL, toolCallToAction, WAIT_TOOL } from '../agent/llm';
 import { scrollScreen, type ScrollDirection } from './scroll';
-import { measureEntries } from './measure';
+import { measureEntries, measureTexts } from './measure';
 import type { ActionResult, CaptureOptions, ScreenAction, ScreenElement, ScreenSnapshot } from './types';
 
 export interface ToolCallResult {
@@ -168,14 +168,16 @@ export class ScreenContextController {
    * outside the window as offscreen (or drops them with `includeOffscreen: false`).
    */
   async capture(opts: CaptureOptions = {}): Promise<ScreenSnapshot> {
-    const { snapshot, entries } = this.extract(opts);
+    const { snapshot, entries, textHosts } = this.extract(opts);
     if (opts.measure === false) return snapshot;
-    const { hidden, offscreen } = await measureEntries(entries.values());
+    const [{ hidden, offscreen }, textsAway] = await Promise.all([measureEntries(entries.values()), measureTexts(textHosts)]);
     const keepOffscreen = opts.includeOffscreen !== false;
     const elements = snapshot.elements
       .filter(el => !hidden.has(el.id) && (keepOffscreen || !offscreen.has(el.id)))
-      .map(el => (offscreen.has(el.id) ? { ...el, offscreen: true } : el));
-    return { ...snapshot, elements };
+      .map(el => (offscreen.has(el.id) ? { ...el, offscreen: true, offscreenBy: offscreen.get(el.id) } : el));
+    const texts = snapshot.texts.filter((_, i) => !textsAway[i]);
+    const offscreenTexts = keepOffscreen ? snapshot.texts.filter((_, i) => textsAway[i]) : [];
+    return { ...snapshot, elements, texts, ...(offscreenTexts.length && { offscreenTexts }) };
   }
 
   private signature(): { sig: string; loading: boolean; busy: boolean } {

@@ -1,7 +1,7 @@
 import { Dimensions } from 'react-native';
 import { Fiber, FiberTag, firstHostFiber, publicInstanceOf } from './fiber';
 import { isHidden } from './extract';
-import { measureInWindow } from './measure';
+import { boundsOf, distanceOutside, measureInWindow } from './measure';
 import type { Bounds } from './types';
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
@@ -60,20 +60,59 @@ async function geometry(s: Scrollable): Promise<{ frame: Bounds; content: Bounds
   return frame && content ? { frame, content } : null;
 }
 
+/** The controls of a pull-up sheet (@gorhom/bottom-sheet gives them to its content by context). */
+interface Sheet {
+  expand: () => void;
+  collapse: () => void;
+}
+
+/** The pull-up sheet `fiber` is in, if any. */
+export function sheetAround(fiber: Fiber): Sheet | null {
+  for (let n = fiber.return; n; n = n.return) {
+    const value = n.tag === FiberTag.ContextProvider ? n.memoizedProps?.value : null;
+    if (value && typeof value.expand === 'function' && typeof value.collapse === 'function' && typeof value.snapToIndex === 'function') return value;
+  }
+  return null;
+}
+
+const SHEET_POLL_MS = 100;
+const SHEET_MAX_MS = 1200;
+
+/** Runs `move` and waits for the sheet to stop. True when it moved (false: it was there already). */
+async function moveSheet(move: () => void, top: () => Promise<number | undefined>): Promise<boolean> {
+  const from = await top();
+  move();
+  let last = from;
+  for (let waited = SHEET_POLL_MS; waited <= SHEET_MAX_MS; waited += SHEET_POLL_MS) {
+    await new Promise<void>(resolve => setTimeout(resolve, SHEET_POLL_MS));
+    const now = await top();
+    if (now === last && waited > SHEET_POLL_MS) break; // two polls: the first may be before it starts
+    last = now;
+  }
+  return from !== undefined && last !== undefined && Math.abs(last - from) > 4;
+}
+
 const area = (b: Bounds) => Math.max(0, b.width) * Math.max(0, b.height);
 
 /**
  * Scrolls one page in `direction`: in the list that contains `inside` when given, otherwise in the
- * largest visible list that scrolls that way. Returns what happened, for the model.
+ * largest visible list that scrolls that way. An `inside` element that is out of view is brought
+ * into view instead. Returns what happened, for the model.
+ *
+ * A pull-up sheet is moved first, like a finger does: its content can't scroll until it is fully up.
  */
 export async function scrollScreen(
   root: Fiber | null,
   direction: ScrollDirection,
   inside?: Fiber,
   measure: (s: Scrollable) => Promise<{ frame: Bounds; content: Bounds } | null> = geometry,
+  measureElement: (fiber: Fiber) => Promise<Bounds | null> = boundsOf,
 ): Promise<{ ok: boolean; message: string }> {
-  const horizontal = direction === 'left' || direction === 'right';
   const { width: W, height: H } = Dimensions.get('window');
+  const at = inside && (await measureElement(inside));
+  const reveal = !!at && distanceOutside(at, W, H) > 0;
+  // Out of view above or below: that comes first, whatever the direction asked for.
+  const horizontal = at && reveal ? at.y < H && at.y + at.height > 0 : direction === 'left' || direction === 'right';
   const candidates = findScrollables(root).filter(s => s.horizontal === horizontal && (!inside || contains(s.fiber, inside)));
   const measured = (await Promise.all(candidates.map(async s => ({ s, g: await measure(s) })))).filter(
     (m): m is { s: Scrollable; g: { frame: Bounds; content: Bounds } } =>
@@ -83,11 +122,34 @@ export async function scrollScreen(
   const target = inside ? measured[measured.length - 1] : [...measured].sort((a, b) => area(b.g.frame) - area(a.g.frame))[0];
   if (!target) return { ok: false, message: `Nothing on screen scrolls ${horizontal ? 'sideways' : 'up or down'}${inside ? ' around that element' : ''}.` };
 
+  const sheet = horizontal ? null : sheetAround(target.s.fiber);
+  const top = async () => (await measure(target.s))?.frame.y;
+  if (sheet && (reveal || direction === 'down')) {
+    const moved = await moveSheet(sheet.expand, top);
+    if (moved && !reveal) return { ok: true, message: 'Pulled the sheet up.' };
+    if (moved) target.g = (await measure(target.s)) ?? target.g;
+  }
+
   const { frame, content } = target.g;
   const offset = horizontal ? frame.x - content.x : frame.y - content.y;
   const viewport = horizontal ? frame.width : frame.height;
   const length = horizontal ? content.width : content.height;
+  if (reveal && inside) {
+    const el = (await measureElement(inside)) ?? at;
+    // The part of the list that is really in view (it can run past the bottom of the window).
+    const start = Math.max(0, horizontal ? frame.x : frame.y);
+    const end = Math.min(horizontal ? W : H, horizontal ? frame.x + frame.width : frame.y + frame.height);
+    const from = horizontal ? el.x : el.y;
+    const size = horizontal ? el.width : el.height;
+    if (from < start || from + size > end) {
+      const wanted = offset + from + size / 2 - (start + end) / 2; // in the middle
+      const to = Math.round(Math.min(Math.max(0, length - viewport), Math.max(0, wanted)));
+      target.s.instance.scrollTo(horizontal ? { x: to, animated: true } : { y: to, animated: true });
+    }
+    return { ok: true, message: 'Scrolled to it.' };
+  }
   const next = nextScrollOffset(offset, viewport, length, direction);
+  if (next === null && sheet && direction === 'up' && (await moveSheet(sheet.collapse, top))) return { ok: true, message: 'Lowered the sheet.' };
   if (next === null) return { ok: true, message: `Already at the ${direction === 'down' || direction === 'right' ? 'end' : 'start'} of the list.` };
   target.s.instance.scrollTo(horizontal ? { x: next, animated: true } : { y: next, animated: true });
   return { ok: true, message: `Scrolled ${direction}.` };

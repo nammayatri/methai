@@ -168,6 +168,8 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
         }
         followTurn(detected ? voice < stopProbability : level < SPEECH_LEVEL);
       });
+      // Closed while the mic was still opening (a permission prompt, a quick tap): don't leave it on.
+      if (closed) await audio.stopCapture();
     },
 
     play(chunk) {
