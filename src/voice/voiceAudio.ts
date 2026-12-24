@@ -13,12 +13,7 @@ const ECHO_TAIL_MS = 300;
 const HELD_MS = 1500;
 /** The user's voice must be this much louder than the agent's echo usually is. */
 const BARGE_IN_LOUDNESS = 2.5;
-/**
- * With a voice detector (PcmAudioIO passes `voice`): a chunk this likely to be a human voice counts as
- * speech, for this many chunks in a row, when at least this loud. Quieter than SPEECH_LEVEL, since
- * the detector already tells a voice from horns, engines and music; the loudness test against the
- * agent's echo stays for interruptions, as its echo is a voice too.
- */
+
 const VOICE_PROBABILITY = 0.5;
 const VOICE_CHUNKS = 2;
 const VOICE_LEVEL = 0.15;
@@ -28,6 +23,16 @@ const VOICE_LEVEL = 0.15;
  */
 const STOP_PROBABILITY = 0.4;
 const TURN_SILENCE_MS = 500;
+
+/** What counts as the user starting to talk, with a voice detector. */
+export interface VoiceStart {
+  /** At least this likely to be a voice. Default 0.5. */
+  probability?: number;
+  /** At least this loud (pcmLevel). Default 0.15. */
+  level?: number;
+  /** For this long. Default 200 ms. */
+  ms?: number;
+}
 
 /** When the user's turn is over, decided on the phone by the voice detector. */
 export interface TurnEnd {
@@ -55,6 +60,8 @@ export interface VoiceAudioOptions {
   onSpeech?: () => void;
   /** The user talked over the agent ('smart'): its voice has been stopped. */
   onBargeIn?: () => void;
+  /** When the user counts as talking, with a voice detector. */
+  voiceStart?: VoiceStart;
   /** Find the end of the user's turn here, for `onTurnEnd`. */
   turnEnd?: TurnEnd;
   /** The user talked, then went quiet (their last audio has been sent). */
@@ -92,6 +99,9 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
   let quietChunks = 0;
   const quietNeeded = Math.max(1, Math.ceil((opts.turnEnd?.silenceMs ?? TURN_SILENCE_MS) / 100));
   const stopProbability = opts.turnEnd?.stopProbability ?? STOP_PROBABILITY;
+  const startProbability = opts.voiceStart?.probability ?? VOICE_PROBABILITY;
+  const startLevel = opts.voiceStart?.level ?? VOICE_LEVEL;
+  const startChunks = opts.voiceStart?.ms === undefined ? VOICE_CHUNKS : Math.max(1, Math.ceil(opts.voiceStart.ms / 100));
   const startTurn = () => {
     inTurn = true;
     quietChunks = 0;
@@ -136,8 +146,8 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
         if (closed) return;
         const level = pcmLevel(chunk);
         const detected = voice !== undefined && voice >= 0;
-        const talking = detected ? voice >= VOICE_PROBABILITY && level >= VOICE_LEVEL : level >= SPEECH_LEVEL;
-        const needed = detected ? VOICE_CHUNKS : SPEECH_CHUNKS;
+        const talking = detected ? voice >= startProbability && level >= startLevel : level >= SPEECH_LEVEL;
+        const needed = detected ? startChunks : SPEECH_CHUNKS;
         if (speaking() && mode() !== 'raw') {
           // Held back so the agent never hears itself; silence keeps its stream in time.
           sendChunk(floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length)));

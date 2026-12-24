@@ -1,5 +1,5 @@
 import { floatToPcm16Base64, pcmLevel } from "../src/voice/pcm";
-import { voiceAudio, type TurnEnd } from "../src/voice/voiceAudio";
+import { voiceAudio, type TurnEnd, type VoiceStart } from "../src/voice/voiceAudio";
 import type { PcmAudioIO } from "../src/providers/realtime";
 
 /** 100 ms of 24 kHz audio at this pcmLevel. */
@@ -7,7 +7,7 @@ const chunk = (level: number) =>
   floatToPcm16Base64(new Float32Array(2400).fill((level / 1.6) ** 2));
 const SILENT = chunk(0);
 
-function setup(turnEnd?: TurnEnd) {
+function setup(turnEnd?: TurnEnd, voiceStart?: VoiceStart) {
   let mic: ((c: string, voice?: number) => void) | undefined;
   const flush = jest.fn();
   const audio: PcmAudioIO = {
@@ -29,6 +29,7 @@ function setup(turnEnd?: TurnEnd) {
     onBargeIn,
     onSpeech,
     turnEnd,
+    voiceStart,
     onTurnEnd,
   });
   return {
@@ -204,5 +205,28 @@ describe("ending the user's turn on the phone", () => {
     t.hear(0.5, 0.9, 5);
     t.hear(0.1, 0.1, 20);
     expect(t.onTurnEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe("what counts as the user talking can be set", () => {
+  test.each<[string, VoiceStart, number, number, number]>([
+    ["probability", { probability: 0.8 }, 0.5, 0.7, 0.9],
+    ["level", { level: 0.4 }, 0.3, 0.9, 0.9],
+  ])("%s", async (_name, voiceStart, softLevel, lowVoice, highVoice) => {
+    const t = setup(undefined, voiceStart);
+    await t.start();
+    t.hear(softLevel, lowVoice, 5);
+    expect(t.onSpeech).not.toHaveBeenCalled();
+    t.hear(0.5, highVoice, 2);
+    expect(t.onSpeech).toHaveBeenCalledTimes(1);
+  });
+
+  test("how long", async () => {
+    const t = setup(undefined, { ms: 400 });
+    await t.start();
+    t.hear(0.5, 0.9, 3);
+    expect(t.onSpeech).not.toHaveBeenCalled();
+    t.hear(0.5, 0.9);
+    expect(t.onSpeech).toHaveBeenCalledTimes(1);
   });
 });
