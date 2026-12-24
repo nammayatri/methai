@@ -379,3 +379,29 @@ test("tab bar buttons for other tabs stay visible; those tabs' screens stay hidd
   expect(labels).not.toContain('A tab inside the profile screen'); // a whole screen is not a tab item
   await act(async () => renderer.unmount());
 });
+
+test('a row that hands its own value to onPress is pressed where a finger presses it', async () => {
+  // Pressing the outer component would call onPress(event): a cancel reason would be lost.
+  const picked: unknown[] = [];
+  const Row = ({ reason, disabled, onPress }: { reason: { code: string }; disabled?: boolean; onPress: (reason: { code: string }) => void }) => (
+    <Pressable accessibilityLabel={reason.code} disabled={disabled} onPress={() => onPress(reason)}>
+      <Text>{reason.code}</Text>
+    </Pressable>
+  );
+  let r!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    r = TestRenderer.create(
+      <ScreenContextProvider>
+        <Row reason={{ code: 'WRONG_PICKUP' }} onPress={v => picked.push(v)} />
+        <Row reason={{ code: 'BLOCKED' }} disabled onPress={v => picked.push(v)} />
+      </ScreenContextProvider>,
+    );
+  });
+  const c = (r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider).controller;
+  await act(async () => {
+    expect((await c.execute({ type: 'press', elementId: 'btn_wrong_pickup' }, { settleMs: 0 })).ok).toBe(true);
+    expect((await c.execute({ type: 'press', elementId: 'btn_blocked' }, { settleMs: 0 })).error).toMatch(/disabled/);
+  });
+  expect(picked).toEqual([{ code: 'WRONG_PICKUP' }]);
+  await act(async () => r.unmount());
+});

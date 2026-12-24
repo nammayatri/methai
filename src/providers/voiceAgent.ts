@@ -102,6 +102,12 @@ export interface VoiceAgentOptions {
    * (PcmAudioIO passing `voice`) and a protocol with `endTurn`.
    */
   turnEnd?: TurnEnd;
+  /**
+   * Open the mic with the session instead of after the greeting, so the user can talk over the
+   * greeting too, and it plays through the same (call) audio as every later reply. Nothing is sent
+   * until the greeting is over or cut off. Default false.
+   */
+  micDuringGreeting?: boolean;
   /** For tests / non-RN runtimes. Defaults to the global WebSocket. */
   WebSocketImpl?: any;
 }
@@ -131,14 +137,15 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
       ws.binaryType = 'arraybuffer';
       let cutOff: (() => void) | undefined;
       let endTurn: (() => void) | undefined;
+      let listening = false; // the user has the floor: the greeting is over, or they cut it off
       const mic = voiceAudio(opts.audio, {
         // Read live from the session, so the user can switch between interrupting and taking turns.
         voiceInterruptions: () => opts.voiceInterruptions ?? session.voiceInterruptions,
         onMicLevel: level => session.emit({ type: 'mic-level', level }),
-        onSpeech: () => session.emit({ type: 'user-speaking' }),
+        onSpeech: () => listening && session.emit({ type: 'user-speaking' }),
         onBargeIn: () => cutOff?.(),
         turnEnd: protocol.endTurn && opts.turnEnd,
-        onTurnEnd: () => endTurn?.(),
+        onTurnEnd: () => listening && endTurn?.(),
       });
 
       await new Promise<void>((resolve, reject) => {
@@ -183,16 +190,20 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           send(...protocol.open.messages(setup));
         };
 
-        // The mic opens once the greeting has played, so it doesn't start by hearing it.
-        const openMic = () =>
+        const startMic = () =>
           void mic
             .startMic(chunk => {
-              if (!ready || ws.readyState !== 1) return;
+              if (!listening || !ready || ws.readyState !== 1) return;
               const pcm = convert(chunk, RATE, inRate);
               if (protocol.audioIn.kind === 'binary') ws.send(base64ToBytes(pcm).buffer);
               else send(protocol.audioIn.message(pcm));
             })
             .catch(e => finish(e));
+        // The agent hears the user once the greeting has played, so it doesn't start by hearing it.
+        const openMic = () => {
+          listening = true;
+          startMic();
+        };
 
         /** The reply has been sent: once it has played, it's the user's turn (or the end). */
         const answered = () => {
@@ -220,6 +231,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
 
         endTurn = () => send(...(protocol.endTurn?.() ?? []));
         cutOff = () => {
+          listening = true;
           if (muted) return;
           muted = true;
           stopReply();
@@ -329,6 +341,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           }
         };
 
+        if (opts.micDuringGreeting) startMic();
         ws.onopen = () => {
           if (!protocol.open.afterMessage) sendOpening();
         };

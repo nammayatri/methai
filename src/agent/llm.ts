@@ -12,6 +12,7 @@ Think before acting:
 - Know exactly what the user wants before you touch anything. If a key detail is missing or unclear (which place, which option, which item), ask one short question instead of guessing.
 - Do only what was asked. No extra steps, no "helpful" detours.
 - Elements marked off-screen can be pressed directly. If what you need isn't listed at all, scroll to find it.
+- The user can't see anything off-screen. Before you ask or tell them about it, scroll to it (pass its element_id) so they see it too.
 - Act one step at a time and check each result on the new screen before the next step. If it is still loading, or what you need is not listed yet, call wait_for_screen rather than assuming.
 - In each step either ask or act, never both: a question goes in a reply with no tool calls, and then you wait for the answer.
 - Your final reply describes what is true now, after your actions. Never ask about something you have already done.
@@ -69,6 +70,10 @@ export function formatSnapshot(snapshot: ScreenSnapshot): string {
     lines.push('Visible text:');
     for (const t of snapshot.texts) lines.push(`- ${t}`);
   }
+  if (snapshot.offscreenTexts?.length) {
+    lines.push("Off-screen text (the user can't see it until you scroll there):");
+    for (const t of snapshot.offscreenTexts) lines.push(`- ${t}`);
+  }
   const { listed, skipped } = elementsForModel(snapshot.elements);
   lines.push(listed.length ? 'Interactive elements (refer to them by the id in brackets):' : 'No interactive elements on screen.');
   for (const el of listed) lines.push(`- ${describeElement(el)}`);
@@ -83,22 +88,23 @@ const MEANINGLESS_LABEL = /^(unlabeled button|button)$|\b(undefined|null|NaN)\b/
 
 /**
  * Everything on screen, plus the off-screen elements worth knowing about: ones with a real label,
- * not repeating an element already listed, up to a limit.
+ * not repeating an element already listed, the ones nearest to the screen up to a limit.
  */
 export function elementsForModel(elements: ScreenElement[]): { listed: ScreenElement[]; skipped: number } {
   const seen = new Set(elements.filter(el => !el.offscreen).map(el => `${el.kind}:${el.label.trim().toLowerCase()}`));
-  let offscreen = 0;
-  let skipped = 0;
-  const listed = elements.filter(el => {
-    if (!el.offscreen) return true;
-    const key = `${el.kind}:${el.label.trim().toLowerCase()}`;
-    const keep = !MEANINGLESS_LABEL.test(el.label.trim()) && !seen.has(key) && offscreen < MAX_OFFSCREEN;
-    seen.add(key);
-    if (keep) offscreen++;
-    else skipped++;
-    return keep;
-  });
-  return { listed, skipped };
+  const nearest = elements
+    .filter(el => el.offscreen)
+    .sort((a, b) => (a.offscreenBy ?? 0) - (b.offscreenBy ?? 0))
+    .filter(el => {
+      const key = `${el.kind}:${el.label.trim().toLowerCase()}`;
+      const keep = !MEANINGLESS_LABEL.test(el.label.trim()) && !seen.has(key);
+      seen.add(key);
+      return keep;
+    })
+    .slice(0, MAX_OFFSCREEN);
+  const kept = new Set(nearest);
+  const listed = elements.filter(el => !el.offscreen || kept.has(el));
+  return { listed, skipped: elements.length - listed.length };
 }
 
 export interface JSONSchemaObject {
@@ -236,12 +242,12 @@ export const SCREEN_TOOLS: ToolSpec[] = [
   {
     name: SCROLL_TOOL,
     description:
-      'Scroll a list or page by about one screen to reveal more of it (long lists only include rows near what is visible). Elements marked off-screen do not need this: press them directly.',
+      'Scroll a list, page or pull-up sheet by about one screen to reveal more of it (long lists only include rows near what is visible). With the element_id of an off-screen element it scrolls right to it: do that before you ask or tell the user about something off-screen, so they can see it. Pressing an off-screen element does not need it.',
     schema: {
       type: 'object',
       properties: {
         direction: { type: 'string', enum: ['down', 'up', 'right', 'left'], description: 'down/up for vertical lists, right/left for horizontal ones.' },
-        element_id: { type: 'string', description: 'Optional: any element inside the list to scroll. Default: the biggest list on screen.' },
+        element_id: { type: 'string', description: 'Optional: an off-screen element to bring into view, or any element inside the list to scroll. Default: the biggest list on screen.' },
       },
       required: ['direction'],
       additionalProperties: false,

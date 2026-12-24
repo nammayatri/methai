@@ -27,6 +27,13 @@ function syntheticPressEvent(entry: ElementEntry): any {
   };
 }
 
+/** The handler a finger would reach: the innermost one of the button. */
+function pressHandler(entry: ElementEntry, name: 'onPress' | 'onLongPress'): (event: unknown) => unknown {
+  const chain = [entry.fiber, ...(entry.inner ?? [])];
+  const target = chain.reverse().find(f => typeof f.memoizedProps?.[name] === 'function');
+  return target!.memoizedProps[name];
+}
+
 const textEvent = (text: string) => ({ nativeEvent: { text, eventCount: 0, target: 0 }, persist() {}, preventDefault() {} });
 
 /**
@@ -44,9 +51,9 @@ export async function performAction(entry: ElementEntry, action: ScreenAction): 
   try {
     switch (action.type) {
       case 'press':
-        return { ok: true, result: await p.onPress(syntheticPressEvent(entry)) };
+        return { ok: true, result: await pressHandler(entry, 'onPress')(syntheticPressEvent(entry)) };
       case 'long_press':
-        return { ok: true, result: await p.onLongPress(syntheticPressEvent(entry)) };
+        return { ok: true, result: await pressHandler(entry, 'onLongPress')(syntheticPressEvent(entry)) };
       case 'type': {
         const text = element.maxLength !== undefined ? action.text.slice(0, element.maxLength) : action.text;
         p.onChangeText?.(text);
