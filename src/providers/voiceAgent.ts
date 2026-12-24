@@ -7,7 +7,7 @@ import type { PcmAudioIO, RealtimeConnection } from './realtime';
 import type { ToolCallResult } from '../screen/ScreenContextProvider';
 import type { RealtimeVoiceModel } from '../agent/session';
 import type { ToolSpec } from '../agent/llm';
-import { voiceAudio, type TurnEnd, type VoiceInterruptions } from '../voice/voiceAudio';
+import { voiceAudio, type TurnEnd, type VoiceStart, type VoiceInterruptions } from '../voice/voiceAudio';
 
 const RATE = 24000; // PcmAudioIO's rate
 
@@ -102,6 +102,8 @@ export interface VoiceAgentOptions {
    * (PcmAudioIO passing `voice`) and a protocol with `endTurn`.
    */
   turnEnd?: TurnEnd;
+  /** What counts as the user talking, with a voice detector. Like `turnEnd`, read as each session opens. */
+  voiceStart?: VoiceStart;
   /**
    * Open the mic with the session instead of after the greeting, so the user can talk over the
    * greeting too, and it plays through the same (call) audio as every later reply. Nothing is sent
@@ -145,6 +147,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
         onSpeech: () => listening && session.emit({ type: 'user-speaking' }),
         onBargeIn: () => cutOff?.(),
         turnEnd: protocol.endTurn && opts.turnEnd,
+        voiceStart: opts.voiceStart,
         onTurnEnd: () => listening && endTurn?.(),
       });
 
