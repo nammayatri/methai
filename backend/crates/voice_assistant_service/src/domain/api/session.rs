@@ -1,6 +1,6 @@
 //! Edits the session instructions and places our rules in them.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub use crate::environment::InstructionsAt;
 
@@ -19,7 +19,8 @@ pub fn place(app: &str, extra: &str, at: InstructionsAt) -> String {
     }
 }
 
-pub fn edit_instructions(text: &str, edit: impl FnOnce(&str) -> String) -> Option<String> {
+/// `edit` turns the app's instructions into the ones to send, and may add to the session.
+pub fn edit_instructions(text: &str, edit: impl FnOnce(&str, &mut Map<String, Value>) -> String) -> Option<String> {
     if !text.contains(r#""session.update""#) {
         return None;
     }
@@ -28,8 +29,8 @@ pub fn edit_instructions(text: &str, edit: impl FnOnce(&str) -> String) -> Optio
         return None;
     }
     let session = event.get_mut("session")?.as_object_mut()?;
-    let app = session.get("instructions").and_then(Value::as_str).unwrap_or_default();
-    let edited = edit(app);
+    let app = session.get("instructions").and_then(Value::as_str).unwrap_or_default().to_string();
+    let edited = edit(&app, session);
     session.insert("instructions".into(), Value::String(edited));
     Some(event.to_string())
 }
@@ -39,7 +40,7 @@ mod tests {
     use super::*;
 
     fn with(app: &str, extra: &str, at: InstructionsAt) -> Option<Value> {
-        edit_instructions(app, |i| place(i, extra, at)).map(|t| serde_json::from_str(&t).unwrap())
+        edit_instructions(app, |i, _| place(i, extra, at)).map(|t| serde_json::from_str(&t).unwrap())
     }
 
     #[test]

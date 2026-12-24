@@ -4,6 +4,7 @@ use std::{cmp::Ordering, sync::Arc};
 
 use super::{
     app_context::{Marked, version_at_least},
+    past_locations,
     session::{InstructionsAt, edit_instructions, place},
 };
 use crate::prompts::Prompt;
@@ -12,6 +13,7 @@ pub struct SessionInstructions {
     rows: Arc<[Prompt]>,
     fallback_rules: String,
     at: InstructionsAt,
+    past_locations: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +48,12 @@ pub fn pick<'a>(rows: &'a [Prompt], app_version: Option<&str>) -> Option<&'a Pro
 
 impl SessionInstructions {
     pub fn new(rows: Arc<[Prompt]>, fallback_rules: &str, at: InstructionsAt) -> Self {
-        Self { rows, fallback_rules: fallback_rules.to_string(), at }
+        Self { rows, fallback_rules: fallback_rules.to_string(), at, past_locations: false }
+    }
+
+    /// Also sends the rider's places as `x_juspay.past_locations`, for a model that takes them.
+    pub fn with_past_locations(self, on: bool) -> Self {
+        Self { past_locations: on, ..self }
     }
 
     pub fn instructions(&self, app: &str) -> (String, ContextFrom) {
@@ -68,7 +75,10 @@ impl SessionInstructions {
     pub fn edit(&self, frame: &str) -> Option<(String, ContextFrom, Option<String>)> {
         let mut from = ContextFrom::Unmarked;
         let mut version = None;
-        let edited = edit_instructions(frame, |app| {
+        let edited = edit_instructions(frame, |app, session| {
+            if self.past_locations {
+                past_locations::add(session, app);
+            }
             version = Marked::parse(app).app_version().map(str::to_string);
             let (text, f) = self.instructions(app);
             from = f;
@@ -94,6 +104,16 @@ mod tests {
 
     fn session(rows: Vec<Prompt>) -> SessionInstructions {
         SessionInstructions::new(rows.into(), "Service rules.", InstructionsAt::End)
+    }
+
+    #[test]
+    fn past_locations_only_for_a_model_that_takes_them() {
+        let app = "Rules.\n\nAbout the user:\nSaved places: Home: HSR Layout";
+        let frame = serde_json::json!({"type": "session.update", "session": {"instructions": app}}).to_string();
+        let sent = |on| -> serde_json::Value { serde_json::from_str(&session(vec![]).with_past_locations(on).edit(&frame).unwrap().0).unwrap() };
+        assert_eq!(sent(true)["session"]["x_juspay"]["past_locations"][0]["name"], "HSR Layout");
+        assert!(sent(true)["session"]["instructions"].as_str().unwrap().contains("Home: HSR Layout"));
+        assert!(sent(false)["session"].get("x_juspay").is_none());
     }
 
     #[test]

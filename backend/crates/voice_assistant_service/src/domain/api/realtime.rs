@@ -64,7 +64,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
-    let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at);
+    let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at).with_past_locations(model.starts_with("juspay"));
     let events = s.events.clone();
     let transcripts = s.ctx.cfg.events.transcripts;
     ws.on_upgrade(move |socket| async move {
