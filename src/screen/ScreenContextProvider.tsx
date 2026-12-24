@@ -370,6 +370,9 @@ export interface UseAssistant extends AssistantStatus {
   interrupt: () => void;
   start: () => Promise<void>;
   cancel: () => void;
+  /** Mute the user's mic; `away` also silences the agent and stops it acting (see VoiceAssistant.mute). */
+  mute: (options?: { away?: boolean }) => void;
+  unmute: () => void;
   /** A request typed instead of spoken; starts a session if none is running. */
   submitText: (text: string) => void;
 }
@@ -388,6 +391,8 @@ export function useAssistant(): UseAssistant {
     interrupt: () => assistant.interrupt(),
     start: () => assistant.start(),
     cancel: () => assistant.cancel(),
+    mute: (options?: { away?: boolean }) => assistant.mute(options),
+    unmute: () => assistant.unmute(),
     submitText: (text: string) => assistant.submitText(text),
   };
 }

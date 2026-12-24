@@ -23,6 +23,15 @@ const VOICE_LEVEL = 0.15;
  */
 const STOP_PROBABILITY = 0.4;
 const TURN_SILENCE_MS = 500;
+/**
+ * A voice softer than this part of the user's loudest chunk this turn (pcmLevel) is probably someone else
+ * nearby, who would otherwise keep the turn open for good. It may also be the user trailing off, so it
+ * takes this many times the silence to end the turn.
+ */
+const TURN_LOUDNESS = 0.55;
+const SOFT_VOICE_WAIT = 2;
+/** What the agent hears from before the user counted as talking, so their first word isn't cut. */
+const LEAD_IN_MS = 500;
 
 /** What counts as the user starting to talk, with a voice detector. */
 export interface VoiceStart {
@@ -66,6 +75,8 @@ export interface VoiceAudioOptions {
   turnEnd?: TurnEnd;
   /** The user talked, then went quiet (their last audio has been sent). */
   onTurnEnd?: () => void;
+  /** The user muted themselves, read on every mic chunk: the agent hears silence. */
+  muted?: () => boolean;
 }
 
 export interface VoiceAudio {
@@ -81,6 +92,8 @@ export interface VoiceAudio {
   /** Stops the mic; lets queued audio finish unless `abrupt`. */
   close(abrupt: boolean): Promise<void>;
 }
+
+const silenceLike = (chunk: string) => floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length));
 
 export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAudio {
   let playingUntil = 0;
@@ -102,16 +115,22 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
   const startProbability = opts.voiceStart?.probability ?? VOICE_PROBABILITY;
   const startLevel = opts.voiceStart?.level ?? VOICE_LEVEL;
   const startChunks = opts.voiceStart?.ms === undefined ? VOICE_CHUNKS : Math.max(1, Math.ceil(opts.voiceStart.ms / 100));
+  let softChunks = 0; // quiet, or a voice much softer than theirs
+  let turnLevel = 0; // their loudest chunk
+  let leadIn: string[] = [];
   const startTurn = () => {
     inTurn = true;
     quietChunks = 0;
+    softChunks = 0;
   };
   /** One sent chunk of an open turn. */
-  const followTurn = (quiet: boolean) => {
+  const followTurn = (quiet: boolean, soft = quiet) => {
     if (!opts.turnEnd || !inTurn) return;
     quietChunks = quiet ? quietChunks + 1 : 0;
-    if (quietChunks < quietNeeded) return;
+    softChunks = soft ? softChunks + 1 : 0;
+    if (quietChunks < quietNeeded && softChunks < quietNeeded * SOFT_VOICE_WAIT) return;
     inTurn = false;
+    turnLevel = 0;
     opts.onTurnEnd?.();
   };
   const speaking = () => Date.now() < playingUntil + ECHO_TAIL_MS;
@@ -144,13 +163,24 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
       send = sendChunk;
       await audio.startCapture((chunk, voice) => {
         if (closed) return;
+        if (opts.muted?.()) {
+          // Nothing said now is kept for later either; silence keeps the connection open.
+          held = [];
+          leadIn = [];
+          loudChunks = 0;
+          turnLevel = 0;
+          inTurn = false;
+          sendChunk(silenceLike(chunk));
+          return;
+        }
         const level = pcmLevel(chunk);
         const detected = voice !== undefined && voice >= 0;
         const talking = detected ? voice >= startProbability && level >= startLevel : level >= SPEECH_LEVEL;
         const needed = detected ? startChunks : SPEECH_CHUNKS;
         if (speaking() && mode() !== 'raw') {
+          leadIn = [];
           // Held back so the agent never hears itself; silence keeps its stream in time.
-          sendChunk(floatToPcm16Base64(new Float32Array(pcm16Base64ToFloat(chunk).length)));
+          sendChunk(silenceLike(chunk));
           followTurn(true); // a reply began mid-turn: the agent hears silence from here
           if (!smart()) return;
           held.push(chunk);
@@ -169,14 +199,27 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
           return;
         }
         held = [];
-        sendChunk(chunk);
         opts.onMicLevel?.(level);
         loudChunks = talking ? loudChunks + 1 : 0;
-        if (loudChunks === needed) {
+        const started = loudChunks === needed;
+        // The phone finds the user's turns: outside one the agent hears silence, or it would answer
+        // whoever else is talking in the room.
+        if (detected && opts.turnEnd && !inTurn && !started) {
+          leadIn.push(chunk);
+          if (leadIn.length > LEAD_IN_MS / 100 + needed - 1) leadIn.shift();
+          sendChunk(silenceLike(chunk));
+          return;
+        }
+        for (const earlier of leadIn) sendChunk(earlier);
+        leadIn = [];
+        sendChunk(chunk);
+        if (started) {
           startTurn();
           opts.onSpeech?.();
         }
-        followTurn(detected ? voice < stopProbability : level < SPEECH_LEVEL);
+        if (talking) turnLevel = Math.max(turnLevel, level);
+        const quiet = detected ? voice < stopProbability : level < SPEECH_LEVEL;
+        followTurn(quiet, quiet || level < turnLevel * TURN_LOUDNESS);
       });
       // Closed while the mic was still opening (a permission prompt, a quick tap): don't leave it on.
       if (closed) await audio.stopCapture();

@@ -49,6 +49,10 @@ export interface RealtimeSession {
   handle(controls: RealtimeControls): void;
   /** How the user can cut the agent off by talking (see VoiceInterruptions). */
   voiceInterruptions: VoiceInterruptions;
+  /** The user muted themselves: the mic sends silence. Read live. */
+  readonly muted?: boolean;
+  /** The user is away (a phone call, another app): the agent's voice isn't played. Read live. */
+  readonly away?: boolean;
   /** Aborted when the session ends (the user closed it, a stop phrase, silence…). */
   signal: AbortSignal;
 }

@@ -135,3 +135,34 @@ test('turned off remotely: the button goes away, the app is not remounted, and i
   expect(mounts).toBe(1);
   await act(async () => r.unmount());
 });
+
+test('the mute button: only while active, says it is muted, and the cross closes the assistant', async () => {
+  const realtime = { run: (s: any) => new Promise<void>(resolve => s.signal.addEventListener('abort', () => resolve())) };
+  let r!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    r = TestRenderer.create(
+      <ScreenContextProvider assistant={{ greeting: 'Hi', realtime }}>
+        <AssistantOverlay mute={{ mutedCaption: 'Mic off' }} />
+      </ScreenContextProvider>,
+    );
+  });
+  const button = (label: string) => r.root.findAllByProps({ accessibilityLabel: label }).find(n => n.props.onPress);
+  const texts = () => r.root.findAllByType(Text).map(n => n.props.children);
+  expect(button('Mute microphone')).toBeUndefined();
+  await act(async () => button('Voice assistant')!.props.onPress());
+  await act(async () => button('Mute microphone')!.props.onPress());
+  const { assistant } = r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider;
+  expect(assistant.getStatus().muted).toBe(true);
+  expect(button('Unmute microphone')).toBeDefined();
+  await act(async () => button('Unmute microphone')!.props.onPress());
+  expect(assistant.getStatus().muted).toBe(false);
+  await act(async () => {
+    assistant.mute({ away: true });
+    (assistant as any).set({ state: 'listening' });
+  });
+  expect(texts()).toContain('Mic off');
+  await act(async () => button('Voice assistant')!.props.onPress());
+  expect(assistant.getStatus()).toMatchObject({ state: 'idle', muted: false });
+  expect(button('Unmute microphone')).toBeUndefined();
+  await act(async () => r.unmount());
+});
