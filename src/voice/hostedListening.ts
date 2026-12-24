@@ -169,6 +169,11 @@ export function withHostedListening(voice: VoiceIO, opts: HostedListeningOptions
           const why = endpointer.push(level, ms);
           if (why) finish(why);
         })
+        // Aborted while the mic was still opening: finish() already tried to stop it (too
+        // early to matter), so stop it now that capture actually started.
+        .then(() => {
+          if (done) void opts.audio.stopCapture().catch(() => {});
+        })
         .catch(e => {
           done = true;
           signal.removeEventListener('abort', onAbort);
@@ -185,7 +190,7 @@ export function withHostedListening(voice: VoiceIO, opts: HostedListeningOptions
     const language = opts.language ? value(opts.language) : undefined;
     const res = await doFetch(opts.endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...opts.headers },
+      headers: { ...opts.headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: value(opts.model), audio: bytesToBase64(wav), ...(language && { language }) }),
       signal,
     });

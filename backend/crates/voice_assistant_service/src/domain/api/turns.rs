@@ -156,9 +156,14 @@ impl ManualTurns {
 
 /// Loudness of PCM16 audio mapped to 0–1, as the apps measure it (speech RMS sits around 0.02–0.3).
 fn level(pcm: &[u8]) -> f32 {
-    let samples: Vec<f32> = pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0).collect();
-    let picked: Vec<f32> = samples.iter().step_by(4).copied().collect();
-    let rms = (picked.iter().map(|s| s * s).sum::<f32>() / picked.len().max(1) as f32).sqrt();
+    // Every fourth sample, accumulated in one pass: no per-frame copies of the whole chunk.
+    let (mut sum, mut n) = (0f32, 0u32);
+    for b in pcm.as_chunks::<2>().0.iter().step_by(4) {
+        let s = i16::from_le_bytes(*b) as f32 / 32768.0;
+        sum += s * s;
+        n += 1;
+    }
+    let rms = (sum / n.max(1) as f32).sqrt();
     (rms.sqrt() * 1.6).min(1.0)
 }
 

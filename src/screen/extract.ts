@@ -94,15 +94,33 @@ const marksNavItem = (p: any) =>
 function isNavigationItem(provider: Fiber): boolean {
   let count = 0;
   let marked = false;
-  const stack: Fiber[] = provider.child ? [provider.child] : [];
-  while (stack.length) {
-    const f = stack.pop()!;
+  // First pass (bounded): the marked fibers and their ancestors. A custom tab item whose
+  // pressable wraps the marked element is still a tab item, not a screen.
+  const ancestorsOfMarked = new Set<Fiber>();
+  const scan: Fiber[] = provider.child ? [provider.child] : [];
+  while (scan.length) {
+    const f = scan.pop()!;
     if (++count > NAV_ITEM_MAX_FIBERS) return false;
-    if (!marked && marksNavItem(f.memoizedProps)) marked = true;
-    if (f.sibling) stack.push(f.sibling);
-    if (f.child) stack.push(f.child);
+    if (marksNavItem(f.memoizedProps)) {
+      marked = true;
+      for (let n: Fiber | null = f; n && n !== provider; n = n.return) ancestorsOfMarked.add(n);
+    }
+    if (f.sibling) scan.push(f.sibling);
+    if (f.child) scan.push(f.child);
   }
-  return marked;
+  if (!marked) return false;
+  // Fibers inside a marked tab's subtree travel with `inside: true`. An interactive control
+  // outside both means this subtree is a screen (a small screen with a segmented control
+  // would otherwise pass as a tab item).
+  const stack: { f: Fiber; inside: boolean }[] = provider.child ? [{ f: provider.child, inside: false }] : [];
+  while (stack.length) {
+    const { f, inside } = stack.pop()!;
+    if (!inside && !ancestorsOfMarked.has(f) && interactiveKind(f)) return false;
+    const here = inside || marksNavItem(f.memoizedProps);
+    if (f.sibling) stack.push({ f: f.sibling, inside });
+    if (f.child) stack.push({ f: f.child, inside: here });
+  }
+  return true;
 }
 
 /** Subtrees that are mounted but not visible / not reachable by the user. */
@@ -310,6 +328,12 @@ function truncate(s: string | undefined, max: number): string | undefined {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+/** Inputs whose value must never reach the model: passwords, PINs and one-time codes. */
+const SECURE_TEXT_CONTENT = new Set(['oneTimeCode', 'password', 'newPassword']);
+const SECURE_AUTOCOMPLETE = new Set(['sms-otp', 'password', 'new-password', 'one-time-code', 'current-password']);
+const isSecureInput = (p: any): boolean =>
+  p.secureTextEntry === true || SECURE_TEXT_CONTENT.has(p.textContentType) || SECURE_AUTOCOMPLETE.has(p.autoComplete);
+
 function toElement(d: Draft, maxLen: number): ScreenElement {
   const p = d.props ?? {};
   const a11yLabel = str(p.accessibilityLabel) ?? str(p['aria-label']);
@@ -328,7 +352,7 @@ function toElement(d: Draft, maxLen: number): ScreenElement {
 
   switch (d.kind) {
     case 'text_input': {
-      const secure = p.secureTextEntry === true;
+      const secure = isSecureInput(p);
       const raw = typeof p.value === 'string' ? p.value : typeof p.defaultValue === 'string' ? p.defaultValue : undefined;
       const actions: ActionType[] = ['type'];
       if (isFn(p.onSubmitEditing)) actions.push('submit');
