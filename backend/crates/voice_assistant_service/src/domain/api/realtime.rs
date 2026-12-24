@@ -41,7 +41,12 @@ pub enum End {
     MaxSession,
 }
 
+/// The largest message either way. A normal audio chunk is a few KB and a screen description
+/// tens of KB; axum's 64 MiB default would let one frame pin hundreds of MB per session.
+const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
+
 pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rider>, ws: WebSocketUpgrade) -> Response {
+    let ws = ws.max_message_size(MAX_MESSAGE_SIZE).max_frame_size(MAX_MESSAGE_SIZE);
     let rt = &s.ctx.cfg.realtime;
     let Some(model) = rt.models.first().cloned() else {
         return error_json(StatusCode::SERVICE_UNAVAILABLE, "Realtime is off (REALTIME_MODELS is empty)").into_response();
@@ -131,9 +136,10 @@ async fn relay(
                     Some(Ok(AppMsg::Close(_)) | Err(_)) | None => break End::AppClosed,
                 };
                 last_from_app = Instant::now();
-                if model_tx.send(forward).await.is_err() { break End::ModelClosed; }
-                if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
-                if !tell_all(&mut app_tx, &tell_app).await { break End::AppClosed; }
+                let (limit, timed_out) = send_limit(deadline, last_from_app + idle);
+                if let Err(end) = send_bounded(&mut model_tx, forward, limit, timed_out, End::ModelClosed).await { break end; }
+                if let Err(end) = send_all(&mut model_tx, &then, limit, timed_out).await { break end; }
+                if let Err(end) = tell_all(&mut app_tx, &tell_app, limit, timed_out).await { break end; }
             }
             frame = model_rx.next() => {
                 let mut then: Vec<&str> = vec![];
@@ -151,43 +157,62 @@ async fn relay(
                     }
                     Some(Err(_)) | None => break End::ModelClosed,
                 };
-                if app_tx.send(forward).await.is_err() { break End::AppClosed; }
-                if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
+                let (limit, timed_out) = send_limit(deadline, last_from_app + idle);
+                if let Err(end) = send_bounded(&mut app_tx, forward, limit, timed_out, End::AppClosed).await { break end; }
+                if let Err(end) = send_all(&mut model_tx, &then, limit, timed_out).await { break end; }
             }
         }
     };
-    // Always both: Grid frees the key's slot only when its socket closes.
-    let _ = model_tx.send(ModelMsg::Close(None)).await;
-    let _ = model_tx.close().await;
+    // Always both: Grid frees the key's slot only when its socket closes. Bounded, so a peer
+    // that has stopped reading cannot hold the session (and its slots) open here either.
+    let closing = Duration::from_secs(2);
+    let _ = tokio::time::timeout(closing, model_tx.send(ModelMsg::Close(None))).await;
+    let _ = tokio::time::timeout(closing, model_tx.close()).await;
     let reason = match end {
         End::AppClosed => "",
         End::ModelClosed => "model closed",
         End::Idle => "idle",
         End::MaxSession => "session too long",
     };
-    let _ = app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() }))).await;
-    let _ = app_tx.close().await;
+    let _ = tokio::time::timeout(closing, app_tx.send(AppMsg::Close(Some(CloseFrame { code: 1000, reason: reason.into() })))).await;
+    let _ = tokio::time::timeout(closing, app_tx.close()).await;
     (end, context)
 }
 
-/// Events the service adds for the app (manual turns); false once its socket is gone.
-async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[&str]) -> bool {
-    for event in events {
-        if app_tx.send(AppMsg::Text((*event).into())).await.is_err() {
-            return false;
-        }
-    }
-    true
+/// The nearer of the session deadline and the idle deadline, and the end it means when hit:
+/// no send (in the loop or at teardown) may run past either.
+fn send_limit(deadline: Instant, idle_at: Instant) -> (Instant, End) {
+    if deadline <= idle_at { (deadline, End::MaxSession) } else { (idle_at, End::Idle) }
 }
 
-/// Events the service adds for the model (manual turns); false once its socket is gone.
-async fn send_all<S: SinkExt<ModelMsg> + Unpin>(model_tx: &mut S, events: &[&str]) -> bool {
-    for event in events {
-        if model_tx.send(ModelMsg::Text((*event).into())).await.is_err() {
-            return false;
-        }
+/// One frame, bounded by `limit`. A peer that stops reading fills the TCP buffers and pends
+/// the send; without the bound the timers in `select!` are never polled again, so neither
+/// `idle` nor `max_session` could ever end the session (or free its Grid slot).
+async fn send_bounded<S, M>(tx: &mut S, msg: M, limit: Instant, timed_out: End, on_error: End) -> Result<(), End>
+where
+    S: SinkExt<M> + Unpin,
+{
+    match tokio::time::timeout_at(limit, tx.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(on_error),
+        Err(_) => Err(timed_out),
     }
-    true
+}
+
+/// Events the service adds for the app (manual turns); Err once its socket is gone.
+async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[&str], limit: Instant, timed_out: End) -> Result<(), End> {
+    for event in events {
+        send_bounded(app_tx, AppMsg::Text((*event).into()), limit, timed_out, End::AppClosed).await?;
+    }
+    Ok(())
+}
+
+/// Events the service adds for the model (manual turns); Err once its socket is gone.
+async fn send_all<S: SinkExt<ModelMsg> + Unpin>(model_tx: &mut S, events: &[&str], limit: Instant, timed_out: End) -> Result<(), End> {
+    for event in events {
+        send_bounded(model_tx, ModelMsg::Text((*event).into()), limit, timed_out, End::ModelClosed).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -230,7 +255,38 @@ mod tests {
         (url, closed_rx)
     }
 
+    /// A stand-in for Grid that floods the relay with binary frames when asked: a client that
+    /// stops reading then blocks the relay's send to it.
+    async fn flood_grid() -> (String, tokio::sync::oneshot::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_hdr_async(tcp, |_: &axum::http::Request<()>, r: axum::http::Response<()>| Ok(r)).await.unwrap();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Text(t) if t.as_str() == "flood" => {
+                        for _ in 0..128 {
+                            if ws.send(Message::Binary(vec![7u8; 1024 * 1024].into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            let _ = closed_tx.send(());
+        });
+        (url, closed_rx)
+    }
+
     async fn service(grid_url: String) -> String {
+        service_with(grid_url, std::time::Duration::from_secs(30), std::time::Duration::from_secs(30)).await
+    }
+
+    async fn service_with(grid_url: String, max_session: std::time::Duration, idle: std::time::Duration) -> String {
         let cfg = Config {
             port: 0,
             grid_key: Some("test-key".into()),
@@ -242,8 +298,8 @@ mod tests {
                 models: vec!["model-a".into()],
                 max_per_user: 1,
                 max_open: 4,
-                max_session: std::time::Duration::from_secs(30),
-                idle: std::time::Duration::from_secs(30),
+                max_session,
+                idle,
                 manual_turns: vec![],
                 turns: Default::default(),
                 instructions_at: Default::default(),
@@ -281,6 +337,35 @@ mod tests {
 
         app.close(None).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), grid_closed).await.expect("Grid socket closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_oversized_app_message_is_not_relayed() {
+        let (grid, grid_closed) = fake_grid().await;
+        let url = service(grid).await;
+        let (mut app, _) = connect_async(format!("{url}?model=model-a").into_client_request().unwrap()).await.unwrap();
+        // A normal audio chunk is a few KB; 2 MiB is far beyond anything the app legitimately sends.
+        let _ = app.send(Message::Text("x".repeat(2 * 1024 * 1024).into())).await;
+        match tokio::time::timeout(std::time::Duration::from_secs(5), app.next()).await {
+            // The relay must close, not echo the 2 MiB back.
+            Ok(Some(Err(_))) | Ok(None) | Ok(Some(Ok(Message::Close(_)))) => {}
+            other => panic!("oversized message was relayed or left the socket open: {other:?}"),
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), grid_closed).await.expect("Grid socket closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_blocked_send_still_ends_at_the_session_deadline() {
+        let (grid, grid_closed) = flood_grid().await;
+        let url = service_with(grid, std::time::Duration::from_secs(2), std::time::Duration::from_secs(30)).await;
+        let (mut app, _) = connect_async(format!("{url}?model=model-a").into_client_request().unwrap()).await.unwrap();
+        app.send(Message::Text("flood".into())).await.unwrap();
+        // Never read: the relay blocks sending the flood to this socket. The session deadline
+        // must still end the session and free the Grid slot.
+        tokio::time::timeout(std::time::Duration::from_secs(15), grid_closed)
+            .await
+            .expect("Grid socket closed by the session deadline, not pinned by a blocked send")
+            .unwrap();
     }
 
     #[tokio::test]

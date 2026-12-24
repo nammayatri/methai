@@ -187,15 +187,15 @@ describe('withHostedListening', () => {
 });
 
 describe('config: hosted listening', () => {
-  const base = { version: 1, voice: { type: 'device', model: { endpoint: 'e', model: 'm' } } };
+  const base = { version: 1, voice: { type: 'device', model: { endpoint: 'https://relay/chat', model: 'm' } } };
 
   it('accepts a listen block', () => {
-    const config = { ...base, voice: { ...base.voice, listen: { endpoint: 'http://relay/transcribe', model: 'model-a', endSilenceMs: 800 } } };
+    const config = { ...base, voice: { ...base.voice, listen: { endpoint: 'https://relay/transcribe', model: 'model-a', endSilenceMs: 800 } } };
     expect(validateMethaiConfig(config).ok).toBe(true);
   });
 
   it('rejects one without a model', () => {
-    const result = validateMethaiConfig({ ...base, voice: { ...base.voice, listen: { endpoint: 'x' } } });
+    const result = validateMethaiConfig({ ...base, voice: { ...base.voice, listen: { endpoint: 'https://relay/transcribe' } } });
     expect(result).toEqual({ ok: false, errors: ['voice.listen.model is required'] });
   });
 });

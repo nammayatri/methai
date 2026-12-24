@@ -94,13 +94,19 @@ const marksNavItem = (p: any) =>
 function isNavigationItem(provider: Fiber): boolean {
   let count = 0;
   let marked = false;
-  const stack: Fiber[] = provider.child ? [provider.child] : [];
+  // Fibers inside a marked tab's subtree travel with `inside: true`.
+  const stack: { f: Fiber; inside: boolean }[] = provider.child ? [{ f: provider.child, inside: false }] : [];
   while (stack.length) {
-    const f = stack.pop()!;
+    const { f, inside } = stack.pop()!;
     if (++count > NAV_ITEM_MAX_FIBERS) return false;
-    if (!marked && marksNavItem(f.memoizedProps)) marked = true;
-    if (f.sibling) stack.push(f.sibling);
-    if (f.child) stack.push(f.child);
+    const isMarked = marksNavItem(f.memoizedProps);
+    if (isMarked) marked = true;
+    const here = inside || isMarked;
+    // An interactive control outside the marked tab means this subtree is a screen.
+    // (A small screen with a segmented control would otherwise pass as a tab item.)
+    if (!here && interactiveKind(f)) return false;
+    if (f.sibling) stack.push({ f: f.sibling, inside });
+    if (f.child) stack.push({ f: f.child, inside: here });
   }
   return marked;
 }
@@ -310,6 +316,12 @@ function truncate(s: string | undefined, max: number): string | undefined {
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
+/** Inputs whose value must never reach the model: passwords, PINs and one-time codes. */
+const SECURE_TEXT_CONTENT = new Set(['oneTimeCode', 'password', 'newPassword']);
+const SECURE_AUTOCOMPLETE = new Set(['sms-otp', 'password', 'new-password']);
+const isSecureInput = (p: any): boolean =>
+  p.secureTextEntry === true || SECURE_TEXT_CONTENT.has(p.textContentType) || SECURE_AUTOCOMPLETE.has(p.autoComplete);
+
 function toElement(d: Draft, maxLen: number): ScreenElement {
   const p = d.props ?? {};
   const a11yLabel = str(p.accessibilityLabel) ?? str(p['aria-label']);
@@ -328,7 +340,7 @@ function toElement(d: Draft, maxLen: number): ScreenElement {
 
   switch (d.kind) {
     case 'text_input': {
-      const secure = p.secureTextEntry === true;
+      const secure = isSecureInput(p);
       const raw = typeof p.value === 'string' ? p.value : typeof p.defaultValue === 'string' ? p.defaultValue : undefined;
       const actions: ActionType[] = ['type'];
       if (isFn(p.onSubmitEditing)) actions.push('submit');

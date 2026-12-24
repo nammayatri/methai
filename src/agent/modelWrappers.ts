@@ -103,7 +103,10 @@ const MAX_BLOCKED = 2;
 export function withConfirmationGuard(model: AgentModel, opts: ConfirmationGuardOptions): AgentModel {
   const isConfirming = opts.isConfirming ?? ((reply: string) => reply.trim().length > 0 && !NEGATIVE.test(reply));
   const question = opts.question ?? ((label: string) => `Should I go ahead with ${label}?`);
-  let granted = false;
+  // The control the user's yes covers, and the control last blocked on. A yes for one
+  // sensitive control never authorizes a different one (or several at once).
+  let grantedFor = '';
+  let blockedId = '';
 
   const labelOf = (id: string) => {
     try {
@@ -112,24 +115,27 @@ export function withConfirmationGuard(model: AgentModel, opts: ConfirmationGuard
       return undefined;
     }
   };
-  const sensitiveIn = (turn: ModelTurn): { call: ModelToolCall; label: string } | undefined => {
-    for (const call of turn.toolCalls) {
+  const sensitivesIn = (turn: ModelTurn): { call: ModelToolCall; label: string; id: string }[] =>
+    turn.toolCalls.flatMap(call => {
       const id = parseArgs(call.input)?.element_id;
-      if (typeof id !== 'string') continue;
+      if (typeof id !== 'string') return [];
       const label = labelOf(id);
-      if (opts.isSensitive(id, label)) return { call, label: label ?? id };
-    }
-    return undefined;
-  };
+      return opts.isSensitive(id, label) ? [{ call, label: label ?? id, id }] : [];
+    });
 
   const guard = async (turn: ModelTurn, signal: AbortSignal, retries = 0): Promise<ModelTurn> => {
-    const sensitive = sensitiveIn(turn);
-    if (!sensitive) return turn;
-    if (granted) {
-      granted = false;
+    const sensitives = sensitivesIn(turn);
+    if (!sensitives.length) return turn;
+    const sensitive = sensitives[0];
+    // '*' when the model asked a question without ever attempting a press (nothing blocked),
+    // so there is no specific control to bind the yes to.
+    if (grantedFor && sensitives.length === 1 && (grantedFor === '*' || sensitive.id === grantedFor)) {
+      grantedFor = '';
+      blockedId = '';
       return turn;
     }
     if (retries >= MAX_BLOCKED) return { text: question(sensitive.label), toolCalls: [] };
+    blockedId = sensitive.id;
     const results = turn.toolCalls.map(call => ({
       id: call.id,
       isError: true,
@@ -144,13 +150,19 @@ export function withConfirmationGuard(model: AgentModel, opts: ConfirmationGuard
   const { followUp } = model;
   return {
     start: async (request, screen, signal, instructions) => {
-      granted = false;
+      grantedFor = '';
+      blockedId = '';
       return guard(await model.start(request, screen, signal, instructions), signal);
     },
     continue: async (results, signal) => guard(await model.continue(results, signal), signal),
     ...(followUp && {
       followUp: async (reply: UserRequest, screen: string, signal: AbortSignal) => {
-        granted = isConfirming(requestText(reply));
+        if (isConfirming(requestText(reply))) {
+          grantedFor = blockedId || '*';
+        } else {
+          grantedFor = '';
+          blockedId = '';
+        }
         return guard(await followUp.call(model, reply, screen, signal), signal);
       },
     }),

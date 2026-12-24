@@ -36,6 +36,30 @@ function pressHandler(entry: ElementEntry, name: 'onPress' | 'onLongPress'): (ev
 
 const textEvent = (text: string) => ({ nativeEvent: { text, eventCount: 0, target: 0 }, persist() {}, preventDefault() {} });
 
+/** The first problem with `args` against the action's declared `parameters` schema, if any. */
+function argsProblem(parameters: unknown, args: Record<string, unknown>): string | undefined {
+  if (!parameters || typeof parameters !== 'object') return undefined;
+  const p = parameters as any;
+  const required: string[] = Array.isArray(p.required) ? p.required : [];
+  for (const k of required) if (!(k in args)) return `Missing required argument "${k}".`;
+  const props = p.properties && typeof p.properties === 'object' ? p.properties : undefined;
+  if (!props) return undefined;
+  for (const [k, v] of Object.entries(args)) {
+    const spec = props[k] as any;
+    if (!spec) {
+      if (p.additionalProperties === false) return `Unknown argument "${k}".`;
+      continue;
+    }
+    const t = spec?.type;
+    if (t === 'string' && typeof v !== 'string') return `Argument "${k}" should be a string.`;
+    if (t === 'number' && typeof v !== 'number') return `Argument "${k}" should be a number.`;
+    if (t === 'boolean' && typeof v !== 'boolean') return `Argument "${k}" should be a boolean.`;
+    if (t === 'object' && (typeof v !== 'object' || v === null || Array.isArray(v))) return `Argument "${k}" should be an object.`;
+    if (t === 'array' && !Array.isArray(v)) return `Argument "${k}" should be an array.`;
+  }
+  return undefined;
+}
+
 /**
  * Performs `action` on `entry`, using the props of the *current* fiber so handlers see fresh
  * state. Returns once the handler (and any promise it returns) has settled.
@@ -70,8 +94,12 @@ export async function performAction(entry: ElementEntry, action: ScreenAction): 
         const next = action.value ?? !p.value;
         return { ok: true, result: await p.onValueChange(next) };
       }
-      case 'run':
-        return { ok: true, result: await p.onRun(action.args ?? {}) };
+      case 'run': {
+        const args = action.args ?? {};
+        const problem = argsProblem(element.parameters, args);
+        if (problem) return { ok: false, error: problem };
+        return { ok: true, result: await p.onRun(args) };
+      }
     }
   } catch (e: any) {
     return { ok: false, error: `Handler threw: ${e?.message ?? String(e)}` };
