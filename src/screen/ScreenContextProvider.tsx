@@ -172,6 +172,15 @@ export class ScreenContextController {
     this.shownFingerprints = next;
   }
 
+  /**
+   * Re-baselines positional ids to the screen as it is now. Call when that screen is about to
+   * be shown to the model (tool results going back for its next turn), so ids the model picks
+   * from the new screen are checked against it — not against an older snapshot.
+   */
+  rememberCurrentScreen(): void {
+    this.rememberShown(this.extract().entries);
+  }
+
   /** Synchronous capture from the fiber tree, without layout measurement. */
   captureSync(opts?: CaptureOptions): ScreenSnapshot {
     return this.extract(opts).snapshot;
@@ -245,7 +254,7 @@ export class ScreenContextController {
   }
 
   /** Screen text for a tool result: shown to the model only after the whole batch has run. */
-  private async describeResult(opts?: CaptureOptions): Promise<string> {
+  async describeResult(opts?: CaptureOptions): Promise<string> {
     return formatSnapshot(await this.captureMeasured(opts ?? {}, false));
   }
 
@@ -270,7 +279,9 @@ export class ScreenContextController {
     }
     // Positional duplicate ids can resolve to a different control after a reorder since the
     // snapshot was shown. Fail closed (the next describe() refreshes the fingerprints).
-    const shown = this.shownFingerprints.get(action.elementId);
+    // Submit is exempt: it is the second half of a type+submit whose typing was already
+    // checked, and typing itself may legitimately change adjacent text (a char counter).
+    const shown = action.type === 'submit' ? undefined : this.shownFingerprints.get(action.elementId);
     if (shown !== undefined && entry.fingerprint !== undefined && shown !== entry.fingerprint) {
       return {
         ok: false,

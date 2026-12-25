@@ -1,6 +1,6 @@
 import { Button, Text, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
-import { ScreenContextProvider } from '../src';
+import { runAgent, ScreenContextProvider, type AgentModel } from '../src';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -73,6 +73,35 @@ test('an unchanged screen presses exactly as before', async () => {
   const res = await c.execute({ type: 'press', elementId: 'btn_delete_2' }, { settleMs: 0, maxSettleMs: 0, busyMaxMs: 0 });
   expect(res.ok).toBe(true);
   expect(log).toEqual(['deleted:inv2']);
+  await act(async () => r.unmount());
+});
+
+test('multi-step agent turn re-baselines at the continue boundary (no refusal loop)', async () => {
+  const log: string[] = [];
+  const { r, c } = await mount(['inv1', 'inv2', 'inv3'], log);
+  const press = (id: string) => ({ id, name: 'press_element', input: { element_id: 'btn_delete_2' } });
+  const model: AgentModel = {
+    start: async () => {
+      // A sync prepends inv0 after the snapshot was shown, before the press lands.
+      await act(async () => {
+        r.update(
+          <ScreenContextProvider glow={false}>
+            <Rows items={['inv0', 'inv1', 'inv2', 'inv3']} log={log} />
+          </ScreenContextProvider>,
+        );
+      });
+      await act(async () => {});
+      return { toolCalls: [press('1')] };
+    },
+    continue: async results =>
+      // First press was refused (retargeted); the model re-issues it against the new screen.
+      results[0]?.isError ? { toolCalls: [press('2')] } : { text: 'done', toolCalls: [] },
+  };
+  const answer = await runAgent(c, model, 'delete inv2', { maxSteps: 5 });
+  expect(answer).toBe('done');
+  // Exactly one press landed, against the re-baselined screen (btn_delete_2 = inv1 there) —
+  // no refusal loop, and the retargeted first attempt never fired.
+  expect(log).toEqual(['deleted:inv1']);
   await act(async () => r.unmount());
 });
 

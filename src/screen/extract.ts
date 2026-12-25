@@ -17,7 +17,9 @@ export interface ElementEntry {
   /**
    * Kind, testID and the static text around the control. Lets the controller notice when a
    * positional id now resolves to a different control than the one shown to the model.
-   * Live labels are excluded, so ticking text does not false-trigger it.
+   * Live labels are excluded, so ticking text does not false-trigger it. Residual: rows whose
+   * surrounding static text is identical remain indistinguishable — the model cannot tell
+   * them apart from the snapshot either.
    */
   fingerprint?: string;
 }
@@ -202,12 +204,17 @@ function lastTextStr(state: WalkState): string | undefined {
   return last ? str(last.text) : undefined;
 }
 
+/** A few levels up; composite wrappers (Animated, forwardRef…) count as levels too. */
+function scopeOf(fiber: Fiber): Fiber | null {
+  let scope: Fiber | null = fiber;
+  for (let i = 0; scope && i < 8; i++) scope = scope.return;
+  return scope;
+}
+
 function precedingText(fiber: Fiber, state: WalkState): string | undefined {
   const last = state.texts[state.texts.length - 1];
   if (!last || !str(last.text)) return undefined;
-  let scope: Fiber | null = fiber;
-  // A few levels up; composite wrappers (Animated, forwardRef…) count as levels too.
-  for (let i = 0; scope && i < 8; i++) scope = scope.return;
+  const scope = scopeOf(fiber);
   return scope && isAncestor(scope, last.fiber) ? str(last.text) : undefined;
 }
 
@@ -414,9 +421,10 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
   const maxTexts = opts.maxTexts ?? 80;
   const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [], seq: 0 };
   if (root) walk(root.child, state, null, false, 0);
-  // The static text next seen after each control (its label may also be such a text).
+  // The static text next seen after each control within the same container scope.
   for (const d of state.drafts) {
-    const after = state.texts.find(p => p.seq > (d.seq ?? 0));
+    const scope = scopeOf(d.fiber);
+    const after = state.texts.find(p => p.seq > (d.seq ?? 0) && str(p.text) && (!scope || isAncestor(scope, p.fiber)));
     d.afterText = after ? str(after.text) : undefined;
   }
 
