@@ -34,6 +34,9 @@ test('a positional id that retargeted after a reorder is refused, then works aft
   const log: string[] = [];
   const { r, c } = await mount(['inv1', 'inv2', 'inv3'], log);
   // Snapshot shown to the model: btn_delete=inv1, btn_delete_2=inv2, btn_delete_3=inv3.
+  await act(async () => {
+    await c.describe();
+  });
   expect(c.captureSync().elements.map(e => e.id)).toEqual(['btn_delete', 'btn_delete_2', 'btn_delete_3']);
   // A background sync prepends a row before the model's press lands: btn_delete_2 is now inv1.
   await act(async () => {
@@ -43,6 +46,10 @@ test('a positional id that retargeted after a reorder is refused, then works aft
       </ScreenContextProvider>,
     );
   });
+  await act(async () => {});
+  expect(c.captureSync().elements).toHaveLength(4);
+  // Middleware-style raw captures in between must not rebase the baseline to the new tree.
+  c.captureSync();
   const refused = await c.execute({ type: 'press', elementId: 'btn_delete_2' }, { settleMs: 0, maxSettleMs: 0, busyMaxMs: 0 });
   expect(refused.ok).toBe(false);
   expect(refused.error).toMatch(/has changed since it was shown/);
@@ -60,7 +67,9 @@ test('a positional id that retargeted after a reorder is refused, then works aft
 test('an unchanged screen presses exactly as before', async () => {
   const log: string[] = [];
   const { r, c } = await mount(['inv1', 'inv2', 'inv3'], log);
-  c.captureSync();
+  await act(async () => {
+    await c.describe();
+  });
   const res = await c.execute({ type: 'press', elementId: 'btn_delete_2' }, { settleMs: 0, maxSettleMs: 0, busyMaxMs: 0 });
   expect(res.ok).toBe(true);
   expect(log).toEqual(['deleted:inv2']);

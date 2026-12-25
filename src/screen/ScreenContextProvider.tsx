@@ -158,20 +158,23 @@ export class ScreenContextController {
     return extract(this.getRoot(), opts, this.getScreenName);
   }
 
-  /** Fingerprints of the elements in the last snapshot handed out (shown to the model). */
+  /**
+   * Fingerprints of the positional (duplicate-id) elements in the last snapshot shown to the
+   * model. Recorded only by describe() — the model-facing snapshot. Raw captures (middleware
+   * label lookups, settle polling, touch tracking) must not rebase it, or a reorder between
+   * snapshot and press would be silently adopted.
+   */
   private shownFingerprints = new Map<string, string>();
 
-  private rememberShown(entries: Map<string, { fingerprint?: string }>): void {
+  private rememberShown(entries: Map<string, { fingerprint?: string; positional?: boolean }>): void {
     const next = new Map<string, string>();
-    for (const [id, e] of entries) if (e.fingerprint) next.set(id, e.fingerprint);
+    for (const [id, e] of entries) if (e.positional && e.fingerprint) next.set(id, e.fingerprint);
     this.shownFingerprints = next;
   }
 
   /** Synchronous capture from the fiber tree, without layout measurement. */
   captureSync(opts?: CaptureOptions): ScreenSnapshot {
-    const { snapshot, entries } = this.extract(opts);
-    this.rememberShown(entries);
-    return snapshot;
+    return this.extract(opts).snapshot;
   }
 
   /**
@@ -179,8 +182,12 @@ export class ScreenContextController {
    * outside the window as offscreen (or drops them with `includeOffscreen: false`).
    */
   async capture(opts: CaptureOptions = {}): Promise<ScreenSnapshot> {
+    return this.captureMeasured(opts, false);
+  }
+
+  private async captureMeasured(opts: CaptureOptions, recordShown: boolean): Promise<ScreenSnapshot> {
     const { snapshot, entries, textHosts } = this.extract(opts);
-    this.rememberShown(entries);
+    if (recordShown) this.rememberShown(entries);
     if (opts.measure === false) return snapshot;
     const [{ hidden, offscreen }, textsAway] = await Promise.all([measureEntries(entries.values()), measureTexts(textHosts)]);
     const keepOffscreen = opts.includeOffscreen !== false;
@@ -229,9 +236,17 @@ export class ScreenContextController {
     }
   }
 
-  /** Text rendering of the current screen for an LLM prompt. */
+  /**
+   * Text rendering of the current screen for an LLM prompt. This is the snapshot the model
+   * acts on, so its positional ids become the baseline execute() checks against.
+   */
   async describe(opts?: CaptureOptions): Promise<string> {
-    return formatSnapshot(await this.capture(opts));
+    return formatSnapshot(await this.captureMeasured(opts ?? {}, true));
+  }
+
+  /** Screen text for a tool result: shown to the model only after the whole batch has run. */
+  private async describeResult(opts?: CaptureOptions): Promise<string> {
+    return formatSnapshot(await this.captureMeasured(opts ?? {}, false));
   }
 
   /**
@@ -281,7 +296,7 @@ export class ScreenContextController {
       const r = await this.waitForSettle({ quietMs: 600, maxMs, untilChanged: true, idleGiveUpMs: 1500 });
       const secs = (r.waitedMs / 1000).toFixed(1);
       const head = r.settled && !r.changed ? `Nothing is loading; the screen is ready.` : r.settled ? `Screen updated (${secs}s).` : r.loading ? `Still loading after ${secs}s.` : r.changed ? `Still changing after ${secs}s.` : `Nothing changed in ${secs}s.`;
-      return { isError: false, content: `${head}\n\nScreen now:\n${await this.describe(opts)}` };
+      return { isError: false, content: `${head}\n\nScreen now:\n${await this.describeResult(opts)}` };
     }
     if (name === SCROLL_TOOL) {
       const args = parseArgs(input);
@@ -297,12 +312,12 @@ export class ScreenContextController {
       }
       const r = await scrollScreen(this.getRoot(), direction, inside);
       if (r.ok) await this.waitForSettle({ quietMs: opts?.settleMs ?? 350, maxMs: opts?.maxSettleMs ?? 2000 });
-      return { isError: !r.ok, content: `${r.message}\n\nScreen now:\n${await this.describe(opts)}` };
+      return { isError: !r.ok, content: `${r.message}\n\nScreen now:\n${await this.describeResult(opts)}` };
     }
     const action = toolCallToAction(name, input);
     if ('error' in action) return { isError: true, content: action.error };
     const result = await this.execute(action, opts);
-    const screen = await this.describe(opts);
+    const screen = await this.describeResult(opts);
     const head = result.ok ? `OK: ${action.type} on ${action.elementId}.${result.error ? ` Note: ${result.error}` : ''}` : `Failed: ${result.error}`;
     return { isError: !result.ok, content: `${head}\n\nScreen now:\n${screen}` };
   }

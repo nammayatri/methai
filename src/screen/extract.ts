@@ -12,10 +12,12 @@ export interface ElementEntry {
    * `onPress` may take something other than a press event (a row's `onPress(reason)`).
    */
   inner?: Fiber[];
+  /** True when the id came from a duplicated base id, so its meaning depends on tree order. */
+  positional?: boolean;
   /**
-   * Kind, testID, label and the static text just before the control. Ids for duplicate labels
-   * are positional (`btn_delete_2`), so this lets the controller notice when an id now resolves
-   * to a different control than the one that was shown to the model.
+   * Kind, testID and the static text around the control. Lets the controller notice when a
+   * positional id now resolves to a different control than the one shown to the model.
+   * Live labels are excluded, so ticking text does not false-trigger it.
    */
   fingerprint?: string;
 }
@@ -38,6 +40,8 @@ interface TextPiece {
   fiber: Fiber;
   /** The native text view the string belongs to. */
   host: Fiber | null;
+  /** Walk order, shared with drafts, so before/after text can be told apart. */
+  seq: number;
 }
 
 /**
@@ -67,14 +71,18 @@ interface Draft {
   wrapperLabel?: string;
   /** Static text rendered just before the control in the same container. */
   precedingText?: string;
-  /** Latest static text seen before this control (for the entry fingerprint). */
-  contextText?: string;
+  /** Walk order at creation, and the static texts just before/after it (fingerprint). */
+  seq?: number;
+  beforeText?: string;
+  afterText?: string;
 }
 
 interface WalkState {
   drafts: Draft[];
   texts: TextPiece[];
   annotations: Annotation[];
+  /** Monotonic walk counter shared by text pieces and drafts. */
+  seq: number;
   route?: { name: string; depth: number };
   /** A spinner or busy element is on screen. */
   loading?: boolean;
@@ -189,8 +197,7 @@ function wrapperLabel(fiber: Fiber): string | undefined {
   return undefined;
 }
 
-/** The most recent static text piece, whatever control it belongs to. */
-function lastStaticText(state: WalkState): string | undefined {
+function lastTextStr(state: WalkState): string | undefined {
   const last = state.texts[state.texts.length - 1];
   return last ? str(last.text) : undefined;
 }
@@ -238,14 +245,14 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
     const list = owner ? owner.text : state.texts;
     const last = list[list.length - 1];
     if (last && host && last.host === host) last.text += raw;
-    else list.push({ text: raw, fiber, host });
+    else list.push({ text: raw, fiber, host, seq: ++state.seq });
     return;
   }
 
   if (t === AIScreenAction) {
     const p = fiber.memoizedProps;
     if (str(p?.name) && isFn(p?.onRun)) {
-      state.drafts.push({ kind: 'custom_action', fiber, props: p, text: [] });
+      state.drafts.push({ kind: 'custom_action', fiber, props: p, text: [], seq: ++state.seq, beforeText: lastTextStr(state) });
     }
     return;
   }
@@ -267,7 +274,15 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
   if (kind && !(owner && onChain)) {
     const annotation = [...state.annotations].reverse().find(a => !a.used);
     if (annotation) annotation.used = true;
-    const draft: Draft = { kind, fiber, props: fiber.memoizedProps, text: [], annotation, contextText: lastStaticText(state) };
+    const draft: Draft = {
+      kind,
+      fiber,
+      props: fiber.memoizedProps,
+      text: [],
+      annotation,
+      seq: ++state.seq,
+      beforeText: precedingText(fiber, state) ?? lastTextStr(state),
+    };
     if (kind === 'text_input' || kind === 'switch') {
       draft.wrapperLabel = wrapperLabel(fiber);
       draft.precedingText = precedingText(fiber, state);
@@ -397,12 +412,18 @@ function toElement(d: Draft, maxLen: number): ScreenElement {
 export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreenName?: () => string | undefined): Extraction {
   const maxLen = opts.maxTextLength ?? 200;
   const maxTexts = opts.maxTexts ?? 80;
-  const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [] };
+  const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [], seq: 0 };
   if (root) walk(root.child, state, null, false, 0);
+  // The static text next seen after each control (its label may also be such a text).
+  for (const d of state.drafts) {
+    const after = state.texts.find(p => p.seq > (d.seq ?? 0));
+    d.afterText = after ? str(after.text) : undefined;
+  }
 
   const entries = new Map<string, ElementEntry>();
   const used = new Map<string, number>();
   const elements: ScreenElement[] = [];
+  const prepared: { d: Draft; el: ScreenElement; baseId: string }[] = [];
   for (const d of state.drafts) {
     const el = toElement(d, maxLen);
     if (el.disabled && opts.includeDisabled === false) continue;
@@ -411,6 +432,11 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
       : el.testID
         ? slug(el.testID)
         : `${KIND_PREFIX[d.kind]}_${slug(d.annotation?.name ?? el.label) || 'unlabeled'}`;
+    prepared.push({ d, el, baseId });
+  }
+  const baseCounts = new Map<string, number>();
+  for (const { baseId } of prepared) baseCounts.set(baseId, (baseCounts.get(baseId) ?? 0) + 1);
+  for (const { d, el, baseId } of prepared) {
     const n = (used.get(baseId) ?? 0) + 1;
     used.set(baseId, n);
     el.id = n === 1 ? baseId : `${baseId}_${n}`;
@@ -419,7 +445,8 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
       element: el,
       fiber: d.fiber,
       inner: d.inner,
-      fingerprint: `${el.kind}|${el.testID ?? ''}|${el.label}|${d.contextText ?? ''}`,
+      positional: (baseCounts.get(baseId) ?? 0) > 1,
+      fingerprint: JSON.stringify([el.kind, el.testID ?? '', d.beforeText ?? '', d.afterText ?? '']),
     });
   }
 
