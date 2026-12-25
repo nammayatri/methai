@@ -12,6 +12,12 @@ export interface ElementEntry {
    * `onPress` may take something other than a press event (a row's `onPress(reason)`).
    */
   inner?: Fiber[];
+  /**
+   * Kind, testID, label and the static text just before the control. Ids for duplicate labels
+   * are positional (`btn_delete_2`), so this lets the controller notice when an id now resolves
+   * to a different control than the one that was shown to the model.
+   */
+  fingerprint?: string;
 }
 
 export interface Extraction {
@@ -61,6 +67,8 @@ interface Draft {
   wrapperLabel?: string;
   /** Static text rendered just before the control in the same container. */
   precedingText?: string;
+  /** Latest static text seen before this control (for the entry fingerprint). */
+  contextText?: string;
 }
 
 interface WalkState {
@@ -181,6 +189,12 @@ function wrapperLabel(fiber: Fiber): string | undefined {
   return undefined;
 }
 
+/** The most recent static text piece, whatever control it belongs to. */
+function lastStaticText(state: WalkState): string | undefined {
+  const last = state.texts[state.texts.length - 1];
+  return last ? str(last.text) : undefined;
+}
+
 function precedingText(fiber: Fiber, state: WalkState): string | undefined {
   const last = state.texts[state.texts.length - 1];
   if (!last || !str(last.text)) return undefined;
@@ -253,7 +267,7 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
   if (kind && !(owner && onChain)) {
     const annotation = [...state.annotations].reverse().find(a => !a.used);
     if (annotation) annotation.used = true;
-    const draft: Draft = { kind, fiber, props: fiber.memoizedProps, text: [], annotation };
+    const draft: Draft = { kind, fiber, props: fiber.memoizedProps, text: [], annotation, contextText: lastStaticText(state) };
     if (kind === 'text_input' || kind === 'switch') {
       draft.wrapperLabel = wrapperLabel(fiber);
       draft.precedingText = precedingText(fiber, state);
@@ -401,7 +415,12 @@ export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreen
     used.set(baseId, n);
     el.id = n === 1 ? baseId : `${baseId}_${n}`;
     elements.push(el);
-    entries.set(el.id, { element: el, fiber: d.fiber, inner: d.inner });
+    entries.set(el.id, {
+      element: el,
+      fiber: d.fiber,
+      inner: d.inner,
+      fingerprint: `${el.kind}|${el.testID ?? ''}|${el.label}|${d.contextText ?? ''}`,
+    });
   }
 
   // Keep repeats ("0" for each product's quantity carries meaning); drop only immediate duplicates.

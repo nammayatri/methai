@@ -158,9 +158,20 @@ export class ScreenContextController {
     return extract(this.getRoot(), opts, this.getScreenName);
   }
 
+  /** Fingerprints of the elements in the last snapshot handed out (shown to the model). */
+  private shownFingerprints = new Map<string, string>();
+
+  private rememberShown(entries: Map<string, { fingerprint?: string }>): void {
+    const next = new Map<string, string>();
+    for (const [id, e] of entries) if (e.fingerprint) next.set(id, e.fingerprint);
+    this.shownFingerprints = next;
+  }
+
   /** Synchronous capture from the fiber tree, without layout measurement. */
   captureSync(opts?: CaptureOptions): ScreenSnapshot {
-    return this.extract(opts).snapshot;
+    const { snapshot, entries } = this.extract(opts);
+    this.rememberShown(entries);
+    return snapshot;
   }
 
   /**
@@ -169,6 +180,7 @@ export class ScreenContextController {
    */
   async capture(opts: CaptureOptions = {}): Promise<ScreenSnapshot> {
     const { snapshot, entries, textHosts } = this.extract(opts);
+    this.rememberShown(entries);
     if (opts.measure === false) return snapshot;
     const [{ hidden, offscreen }, textsAway] = await Promise.all([measureEntries(entries.values()), measureTexts(textHosts)]);
     const keepOffscreen = opts.includeOffscreen !== false;
@@ -241,6 +253,15 @@ export class ScreenContextController {
       const ids = [...entries.keys()];
       return { ok: false, error: `No element "${action.elementId}" on screen. Available: ${ids.length ? ids.join(', ') : 'none'}.` };
     }
+    // Positional duplicate ids can resolve to a different control after a reorder since the
+    // snapshot was shown. Fail closed (the next describe() refreshes the fingerprints).
+    const shown = this.shownFingerprints.get(action.elementId);
+    if (shown !== undefined && entry.fingerprint !== undefined && shown !== entry.fingerprint) {
+      return {
+        ok: false,
+        error: `Element "${action.elementId}" has changed since it was shown to you (the screen moved). Re-check the current screen before acting on it.`,
+      };
+    }
     await measureEntries([entry]); // gives press events a realistic location
     const result = await performAction(entry, action);
     this.emit({ type: 'action', action, result });
@@ -265,8 +286,15 @@ export class ScreenContextController {
     if (name === SCROLL_TOOL) {
       const args = parseArgs(input);
       const direction: ScrollDirection = ['up', 'down', 'left', 'right'].includes(args?.direction) ? args!.direction : 'down';
-      const inside = typeof args?.element_id === 'string' ? this.extract().entries.get(args.element_id)?.fiber : undefined;
+      const scrollEntry = typeof args?.element_id === 'string' ? this.extract().entries.get(args.element_id) : undefined;
+      const inside = scrollEntry?.fiber;
       if (typeof args?.element_id === 'string' && !inside) return { isError: true, content: `No element "${args.element_id}" on screen.` };
+      if (scrollEntry) {
+        const shown = this.shownFingerprints.get(args!.element_id);
+        if (shown !== undefined && scrollEntry.fingerprint !== undefined && shown !== scrollEntry.fingerprint) {
+          return { isError: true, content: `Element "${args!.element_id}" has changed since it was shown to you. Re-check the current screen.` };
+        }
+      }
       const r = await scrollScreen(this.getRoot(), direction, inside);
       if (r.ok) await this.waitForSettle({ quietMs: opts?.settleMs ?? 350, maxMs: opts?.maxSettleMs ?? 2000 });
       return { isError: !r.ok, content: `${r.message}\n\nScreen now:\n${await this.describe(opts)}` };
