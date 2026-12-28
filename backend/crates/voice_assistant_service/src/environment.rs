@@ -46,7 +46,6 @@ pub struct RateLimitOptions {
 pub struct Limits {
     pub redis_url: String,
     pub redis_cluster: bool,
-    pub api: RateLimitOptions,
     pub sessions: RateLimitOptions,
 }
 
@@ -199,7 +198,6 @@ impl Config {
             limits: Limits {
                 redis_url: var("REDIS_URL", "redis://127.0.0.1:6379"),
                 redis_cluster: var("REDIS_CLUSTER", "false") == "true",
-                api: rate_limit("API", "120", "60")?,
                 sessions: rate_limit("SESSION", "20", "7200")?,
             },
             realtime: Realtime {

@@ -60,6 +60,5 @@ ASSISTANT_VOICE=realtime
 ```
 
 ## Scaling
-Keep `replicas: 1` for now: the realtime limits (1 session per rider, `REALTIME_MAX_OPEN` per pod)
-are in memory, and the Grid key allows 5 parallel sessions in total. Move those counters to Redis
-and raise the Grid limit before adding pods.
+Before adding pods: set `REDIS_URL` (the session limit is shared through it), and keep `REALTIME_MAX_OPEN` x pods
+under the Grid key's parallel sessions.

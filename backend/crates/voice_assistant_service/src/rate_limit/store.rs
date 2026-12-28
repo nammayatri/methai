@@ -20,22 +20,6 @@ if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) en
 return 0
 ";
 
-/// Checks a sliding window and counts the hit in one step, so two requests at the same moment can't both
-/// slip under the limit. KEYS: the user's hits, a hash of window -> hits. ARGV: limit, current window,
-/// weight of the previous one, expiry. Returns 1 when allowed.
-const HIT: &str = r"
-local hits, prev, curr = redis.call('HGETALL', KEYS[1]), 0, 0
-for i = 1, #hits, 2 do
-  if hits[i] == ARGV[2] then curr = tonumber(hits[i + 1])
-  elseif tonumber(hits[i]) == tonumber(ARGV[2]) - 1 then prev = tonumber(hits[i + 1])
-  else redis.call('HDEL', KEYS[1], hits[i]) end
-end
-if math.floor(prev * tonumber(ARGV[3])) + curr >= tonumber(ARGV[1]) then return 0 end
-redis.call('HINCRBY', KEYS[1], ARGV[2], 1)
-redis.call('EXPIRE', KEYS[1], ARGV[4])
-return 1
-";
-
 /// A single Redis (or Valkey) or a cluster of them. Every script uses one key, so both work the same.
 /// If it can't be reached, the next call tries again.
 pub struct Redis {
@@ -70,10 +54,6 @@ impl Redis {
 
     pub async fn add(&self, key: &str, secs: u64) -> RedisResult<()> {
         self.run(Script::new(ADD).key(key).arg(secs)).await.map(drop)
-    }
-
-    pub async fn hit(&self, key: &str, limit: u32, window: u64, prev_weight: f64, expire_secs: u64) -> RedisResult<bool> {
-        self.run(Script::new(HIT).key(key).arg(limit).arg(window).arg(prev_weight).arg(expire_secs)).await.map(|ok| ok == 1)
     }
 
     async fn run(&self, call: &ScriptInvocation<'_>) -> RedisResult<u64> {

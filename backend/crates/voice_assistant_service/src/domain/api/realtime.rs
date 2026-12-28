@@ -25,7 +25,7 @@ use crate::{
     events::{SessionStats, Who},
     middleware::auth::Rider,
     providers::realtime::{self, Upstream},
-    rate_limit::middleware::too_many,
+    rate_limit::too_many,
 };
 
 use super::{
@@ -51,7 +51,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         && let Err(secs) = sessions.check(&rider.id).await
     {
         log(&format!("realtime {model} session limit reached, free in {secs}s  rider={}", rider.id));
-        return too_many(Duration::from_secs(secs));
+        return too_many(secs);
     }
     let Some(user_slot) = s.limits.realtime_per_user.open(&rider.id) else {
         return error_json(StatusCode::TOO_MANY_REQUESTS, "A voice session is already open").into_response();
@@ -258,12 +258,7 @@ mod tests {
             grid_base_url: grid_url,
             auth: AuthMode::Off,
             auth_cache: std::time::Duration::from_secs(1),
-            limits: Limits {
-                redis_url,
-                redis_cluster: false,
-                api: RateLimitOptions { limit: 0, limit_reset_time_in_sec: 60 },
-                sessions: RateLimitOptions { limit: sessions, limit_reset_time_in_sec: 3 },
-            },
+            limits: Limits { redis_url, redis_cluster: false, sessions: RateLimitOptions { limit: sessions, limit_reset_time_in_sec: 3 } },
             realtime: Realtime {
                 models: vec!["model-a".into()],
                 max_per_user: 1,
