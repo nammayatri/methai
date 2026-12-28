@@ -44,12 +44,9 @@ pub struct RateLimitOptions {
 /// Rate limits (see rate_limit/).
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Where the session counts live, shared by all pods. A single Redis unless `redis_cluster`.
     pub redis_url: String,
     pub redis_cluster: bool,
-    /// Per rider (or driver), all routes together.
     pub api: RateLimitOptions,
-    /// Voice sessions per rider (or driver).
     pub sessions: RateLimitOptions,
 }
 
