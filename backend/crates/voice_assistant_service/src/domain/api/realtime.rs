@@ -81,7 +81,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
             rider.id,
             stats.id,
             stats.model_session_id,
-            stats.past_locations
+            stats.past_locations.len()
         ));
         let who = Who { id: &rider.id, app: rider.app, city: rider.city.as_deref() };
         events.publish(rider.app, rider.id.clone(), stats.to_event(&who, &model, &format!("{end:?}")));

@@ -21,7 +21,7 @@ pub struct Edited {
     pub frame: String,
     pub from: ContextFrom,
     pub app_version: Option<String>,
-    pub past_locations: usize,
+    pub past_locations: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,12 +81,12 @@ impl SessionInstructions {
     pub fn edit(&self, frame: &str) -> Option<Edited> {
         let mut from = ContextFrom::Unmarked;
         let mut app_version = None;
-        let mut places = 0;
+        let mut places = vec![];
         let frame = edit_instructions(frame, |app, session| {
             if self.past_locations {
                 past_locations::add(session, app);
             }
-            places = past_locations::count(session);
+            places = past_locations::sent(session);
             app_version = Marked::parse(app).app_version().map(str::to_string);
             let (text, f) = self.instructions(app);
             from = f;

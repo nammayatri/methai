@@ -19,8 +19,9 @@ pub struct SessionStats {
     pub id: String,
     /// The model's own id for the session, to look it up on the provider's side.
     pub model_session_id: String,
-    /// How many of the rider's places the model was sent (the count only, never the names).
-    pub past_locations: usize,
+    /// The rider's places the model was last sent. Personal, like the conversation: in the event only when
+    /// that is recorded, and only their number is logged.
+    pub past_locations: Vec<Value>,
     started: Instant,
     started_at: u64,
     first_audio_ms: Option<u64>,
@@ -40,7 +41,7 @@ impl Default for SessionStats {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             model_session_id: String::new(),
-            past_locations: 0,
+            past_locations: vec![],
             started: Instant::now(),
             started_at: now_secs(),
             first_audio_ms: None,
@@ -105,18 +106,27 @@ impl SessionStats {
     }
 
     /// Where the session's app context came from (City, Default, App, Unmarked), the app's version and
-    /// how many places went with it (the most in any one update).
-    pub fn on_instructions(&mut self, context: &str, app_version: Option<String>, past_locations: usize) {
-        self.past_locations = self.past_locations.max(past_locations);
+    /// the places that went with it (an update without any keeps the earlier ones).
+    pub fn on_instructions(&mut self, context: &str, app_version: Option<String>, past_locations: Vec<Value>) {
+        if !past_locations.is_empty() {
+            self.past_locations = past_locations;
+        }
         self.context = context.to_string();
         self.app_version = app_version.map(|v| v.chars().take(40).collect());
+    }
+
+    fn recorded_places(&self) -> String {
+        if self.conversation.is_none() || self.past_locations.is_empty() {
+            return String::new();
+        }
+        serde_json::to_string(&self.past_locations).unwrap_or_default()
     }
 
     pub fn to_event(&self, who: &Who, model: &str, end_reason: &str) -> Value {
         json!({
             "id": self.id,
             "model_session_id": self.model_session_id,
-            "past_locations": self.past_locations,
+            "past_locations": self.recorded_places(),
             "started_at": self.started_at,
             who.id_column(): who.id,
             "city_id": who.city.unwrap_or_default(),
@@ -328,8 +338,7 @@ mod tests {
         s.on_model_text(r#"{"type":"response.done","response":{"output":[{"type":"message"}]}}"#);
         s.on_model_text(r#"{"type":"error","error":{"message":"a response is already in progress"}}"#);
         s.on_model_close(1011, "timed out during opening handshake");
-        s.on_instructions("City", Some("3.6.1".into()), 14);
-        s.on_instructions("City", Some("3.6.1".into()), 0);
+        s.on_instructions("City", Some("3.6.1".into()), vec![]);
 
         let e = s.to_event(&Who { id: "r1", app: App::Rider, city: Some("c1") }, "ming-3", "ModelClosed");
         assert!(e["first_audio_ms"].is_u64());
@@ -348,7 +357,6 @@ mod tests {
         assert_eq!(e["city_id"], "c1");
         assert_eq!(e["context"], "City");
         assert_eq!(e["app_version"], "3.6.1");
-        assert_eq!(e["past_locations"], 14);
     }
 
     #[test]
@@ -360,6 +368,23 @@ mod tests {
         let e = s.to_event(&Who { id: "r1", app: App::Rider, city: None }, "m", "AppClosed");
         assert_eq!(e["model_session_id"], "sess_1");
         assert_ne!(e["id"], "sess_1");
+    }
+
+    #[test]
+    fn the_places_sent_are_kept_only_with_the_conversation() {
+        let places = vec![json!({ "id": "loc_1", "name": "Majestic", "label": "Recent ride" })];
+        let event = |record: bool| {
+            let mut s = SessionStats::default();
+            if record {
+                s.record_conversation();
+            }
+            s.on_instructions("City", None, places.clone());
+            s.on_instructions("City", None, vec![]);
+            assert_eq!(s.past_locations.len(), 1);
+            s.to_event(&Who { id: "r1", app: App::Rider, city: None }, "m", "AppClosed")["past_locations"].as_str().unwrap().to_string()
+        };
+        assert_eq!(serde_json::from_str::<Vec<Value>>(&event(true)).unwrap(), places);
+        assert_eq!(event(false), "");
     }
 
     #[test]
@@ -375,7 +400,7 @@ mod tests {
         assert_eq!(e["model_close_reason"], "");
         assert_eq!(e["tool_calls"], 0);
         assert_eq!(e["model_session_id"], "");
-        assert_eq!(e["past_locations"], 0);
+        assert_eq!(e["past_locations"], "");
     }
 
     #[test]

@@ -33,9 +33,10 @@ fn places(instructions: &str) -> Vec<(&str, &str)> {
     found
 }
 
-/// How many places the session carries, ours or the app's own.
-pub fn count(session: &Map<String, Value>) -> usize {
-    session.get("x_juspay").and_then(|x| x["past_locations"].as_array()).map_or(0, Vec::len)
+/// The places the session carries, ours or the app's own.
+pub fn sent(session: &Map<String, Value>) -> Vec<Value> {
+    let list = session.get("x_juspay").and_then(|x| x["past_locations"].as_array());
+    list.map_or_else(Vec::new, |places| places.iter().take(MAX_PLACES).cloned().collect())
 }
 
 pub fn add(session: &mut Map<String, Value>, instructions: &str) {
@@ -76,7 +77,7 @@ mod tests {
             let mut session = Map::new();
             add(&mut session, app);
             assert!(session.is_empty(), "{app}");
-            assert_eq!(count(&session), 0);
+            assert!(sent(&session).is_empty());
         }
     }
 
@@ -91,11 +92,11 @@ mod tests {
         let mut session = json!({ "x_juspay": { "lang": "auto", "past_locations": ["Mine"] } }).as_object().unwrap().clone();
         add(&mut session, APP);
         assert_eq!(session["x_juspay"], json!({ "lang": "auto", "past_locations": ["Mine"] }));
-        assert_eq!(count(&session), 1);
+        assert_eq!(sent(&session), [json!("Mine")]);
         let mut session = json!({ "x_juspay": { "lang": "auto" } }).as_object().unwrap().clone();
         add(&mut session, APP);
         assert_eq!(session["x_juspay"]["lang"], "auto");
-        assert_eq!(count(&session), 5);
+        assert_eq!(sent(&session).len(), 5);
         assert_eq!(session["x_juspay"]["past_locations"][0], json!({ "id": "loc_1", "name": "HSR Layout, Sector 2", "label": "Home" }));
     }
 }
