@@ -27,8 +27,8 @@ pub async fn router(cfg: Arc<Config>, http: reqwest::Client) -> Router {
     let state = AppState { ctx: Ctx { cfg, http }, auth, limits, prompts, events };
 
     Router::new()
-        .route("/chat", post(api::chat::chat))
-        .route("/models", get(api::models::models))
+        // .route("/chat", post(api::chat::chat))
+        // .route("/models", get(api::models::models))
         .route("/realtime", get(api::realtime::realtime))
         .route_layer(from_fn_with_state(state.clone(), auth::require_rider))
         .route("/health", get(api::health::health))
