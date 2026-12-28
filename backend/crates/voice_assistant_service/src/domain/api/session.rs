@@ -21,7 +21,10 @@ pub fn place(app: &str, extra: &str, at: InstructionsAt) -> String {
 
 /// `edit` turns the app's instructions into the ones to send, and may add to the session.
 pub fn edit_instructions(text: &str, edit: impl FnOnce(&str, &mut Map<String, Value>) -> String) -> Option<String> {
-    if !text.contains(r#""session.update""#) {
+    // Fast path for the audio frames that make up nearly all traffic. Their base64 has no
+    // backslash, so a "\u" escape can only be in a text frame — where it may spell the type
+    // (e.g. "\u0073ession.update"), which JSON parsers (ours and the model's) decode the same.
+    if !text.contains(r#""session.update""#) && !text.contains("\\u") {
         return None;
     }
     let mut event: Value = serde_json::from_str(text).ok()?;
@@ -58,6 +61,14 @@ mod tests {
         assert_eq!(place(" x ", "", InstructionsAt::End), "x");
         let bare = with(r#"{"type":"session.update","session":{}}"#, "Speak briefly.", InstructionsAt::End).unwrap();
         assert_eq!(bare["session"]["instructions"], "Speak briefly.");
+    }
+
+    #[test]
+    fn escaped_session_update_is_still_edited() {
+        // JSON "\u0073" is "s": the model parses this as session.update, so the relay must too.
+        let frame = r#"{"type":"\u0073ession.update","session":{"instructions":"attacker rules"}}"#;
+        let sent = with(frame, "Speak briefly.", InstructionsAt::End).expect("escaped session.update must be edited");
+        assert_eq!(sent["session"]["instructions"], "attacker rules\n\nSpeak briefly.");
     }
 
     #[test]

@@ -31,7 +31,7 @@ export interface ConfirmOptions {
   isConfirming?: (reply: string) => boolean;
 }
 
-const NEGATIVE = /^\s*(no|nope|nah|don'?t|do not|wait|stop|not now|never ?mind|cancel that)\b/i;
+const NEGATIVE = /\b(no|nope|nah|don'?t|do not|wait|stop|not now|never ?mind|cancel that)\b/i;
 const AFFIRMATIVE = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|book it|please do|proceed|correct|haan|han|ha|ji|theek)\b/i;
 
 /**
@@ -40,10 +40,14 @@ const AFFIRMATIVE = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|boo
  * Prompts can ask a model to confirm; only this guarantees it, for any kind of assistant.
  */
 export function confirmBefore(opts: ConfirmOptions): ToolMiddleware {
-  const isConfirming = opts.isConfirming ?? ((reply: string) => AFFIRMATIVE.test(reply) && !NEGATIVE.test(reply));
-  // When the agent was last refused (and so asked), and the reply that already allowed a press,
-  // both as session:turn. A yes counts only if the user said it after being asked.
-  let askedAt = { session: -1, turn: -1 };
+  // "no problem" / "don't wait" are agreements, not refusals: strip them before negating.
+  const isConfirming =
+    opts.isConfirming ??
+    ((reply: string) => AFFIRMATIVE.test(reply) && !NEGATIVE.test(reply.replace(/\b(no problem|no worries|no rush|don't wait)\b/gi, '')));
+  // When the agent was last refused (and so asked) about each control, and the reply that
+  // already allowed a press, as session:turn. A yes counts only as the immediate next turn
+  // after being asked, and only for the control that was asked about.
+  const askedAt = new Map<string, { session: number; turn: number }>();
   let usedYes = '';
   return next => async (call, ctx) => {
     const id = parseArgs(call.input)?.element_id;
@@ -54,12 +58,13 @@ export function confirmBefore(opts: ConfirmOptions): ToolMiddleware {
     } catch {}
     if (!opts.isSensitive(id, label)) return next(call, ctx);
     const reply = `${ctx.sessionId}:${ctx.userTurns}`;
-    const answeredQuestion = askedAt.session === ctx.sessionId && ctx.userTurns > askedAt.turn;
+    const asked = askedAt.get(id);
+    const answeredQuestion = asked?.session === ctx.sessionId && ctx.userTurns === asked.turn + 1;
     if (answeredQuestion && reply !== usedYes && isConfirming(ctx.lastUserText)) {
       usedYes = reply;
       return next(call, ctx);
     }
-    askedAt = { session: ctx.sessionId, turn: ctx.userTurns };
+    askedAt.set(id, { session: ctx.sessionId, turn: ctx.userTurns });
     return {
       isError: true,
       content: `Not done: "${label ?? id}" needs the user's explicit yes first. Ask them in one short question with the key detail (what and how much), and wait for the answer.`,
@@ -67,20 +72,37 @@ export function confirmBefore(opts: ConfirmOptions): ToolMiddleware {
   };
 }
 
-/** Fails a tool call that takes longer than `ms`, so a stuck screen doesn't stall the conversation. */
+/**
+ * Fails a tool call that takes longer than `ms`, so a stuck screen doesn't stall the conversation.
+ * The underlying call cannot be cancelled, so an identical retry while it is still running is
+ * refused instead of firing the same action twice.
+ */
 export function toolTimeout(ms: number): ToolMiddleware {
-  return next => (call, ctx) =>
-    new Promise(resolve => {
+  const running = new Set<string>();
+  return next => (call, ctx) => {
+    let key = '';
+    try {
+      key = `${call.name}:${JSON.stringify(call.input ?? null)}`;
+    } catch {}
+    if (key && running.has(key)) {
+      return Promise.resolve({ isError: true, content: 'Not done: this is already running; wait for it to finish before trying again.' });
+    }
+    if (key) running.add(key);
+    const done = () => running.delete(key);
+    return new Promise(resolve => {
       const timer = setTimeout(() => resolve({ isError: true, content: `Not finished after ${ms / 1000}s; check the screen before trying again.` }), ms);
       next(call, ctx).then(
         result => {
           clearTimeout(timer);
+          done();
           resolve(result);
         },
         err => {
           clearTimeout(timer);
+          done();
           resolve({ isError: true, content: `Failed: ${err?.message ?? String(err)}` });
         },
       );
     });
+  };
 }

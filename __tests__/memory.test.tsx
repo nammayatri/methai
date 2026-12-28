@@ -39,7 +39,7 @@ describe('memory helpers', () => {
 
   test('describeAction: screen tools in a few words', () => {
     expect(describeAction('press_element', { element_id: 'btn_book' })).toBe('pressed btn_book');
-    expect(describeAction('type_text', { element_id: 'input_drop', text: 'Majestic' })).toBe('typed "Majestic" into input_drop');
+    expect(describeAction('type_text', { element_id: 'input_drop', text: 'Majestic' })).toBe('typed into input_drop'); // typed text is never recorded: it may be a secret
     expect(describeAction('toggle_switch', { element_id: 'sw_ac', value: false })).toBe('turned sw_ac off');
     expect(describeAction('run_screen_action', { element_id: 'action_refresh' })).toBe('ran action_refresh');
     expect(describeAction('scroll_screen', { direction: 'down' })).toBe('scroll screen down');

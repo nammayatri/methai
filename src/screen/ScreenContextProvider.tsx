@@ -242,7 +242,12 @@ export class ScreenContextController {
       return { ok: false, error: `No element "${action.elementId}" on screen. Available: ${ids.length ? ids.join(', ') : 'none'}.` };
     }
     await measureEntries([entry]); // gives press events a realistic location
-    const result = await performAction(entry, action);
+    // The screen may have changed while measuring: after a commit the captured fiber is the
+    // alternate (stale handlers) or detached. Re-resolve so the action uses the current one.
+    const fresh = this.extract().entries.get(action.elementId);
+    if (!fresh) return { ok: false, error: `No element "${action.elementId}" on screen anymore.` };
+    fresh.element.bounds = entry.element.bounds;
+    const result = await performAction(fresh, action);
     this.emit({ type: 'action', action, result });
     await nextFrame();
     // Wait for what the action set off (navigation, a request, a spinner) instead of a fixed delay,

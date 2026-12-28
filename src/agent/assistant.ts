@@ -452,11 +452,14 @@ export class VoiceAssistant {
    * `onCut` hears how much was said when the user cut it off.
    */
   private async speak(voice: VoiceIO, text: string, signal: AbortSignal, onCut?: (heard?: string) => void): Promise<void> {
+    if (signal.aborted) return; // cancelled while start() was awaiting: say nothing, log nothing
     this.addToLog('assistant', text);
     const offLevel = voice.onSpeakingLevel?.(level => this.controller.reportVoice('speaking', level));
     const speech = new AbortController();
     const onAbort = () => speech.abort();
-    signal.addEventListener('abort', onAbort, { once: true });
+    // Already aborted (cancelled while start() awaited something): 'abort' never fires again.
+    if (signal.aborted) speech.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     this.interruptHandler = () => speech.abort();
     try {
       const interruptible = (this.config?.voiceInterruptions ?? 'smart') !== 'off';
@@ -492,7 +495,8 @@ export class VoiceAssistant {
   private listenOrType(voice: VoiceIO, signal: AbortSignal): Promise<HeardSpeech> {
     const mic = new AbortController();
     const onAbort = () => mic.abort();
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) mic.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     return new Promise<HeardSpeech>((resolve, reject) => {
       this.typedHandler = text => {
         mic.abort();

@@ -50,14 +50,14 @@ const field = (input: unknown, key: string): string | undefined => {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
 };
 
-/** A screen action in a few words, e.g. `pressed btn_book_auto` or `typed "Majestic" into input_drop`. */
+/** A screen action in a few words, e.g. `pressed btn_book_auto` or `typed into input_drop`. The typed text itself is left out: it may be a secret the user dictated. */
 export function describeAction(name: string, input: unknown, result?: Pick<ToolCallResult, 'isError'>): string {
   const id = field(input, 'element_id');
   const what =
     name === 'press_element'
       ? `pressed ${id ?? 'a control'}`
       : name === 'type_text'
-        ? `typed "${field(input, 'text') ?? ''}" into ${id ?? 'a field'}`
+        ? `typed into ${id ?? 'a field'}`
         : name === 'toggle_switch'
           ? `turned ${id ?? 'a switch'} ${input !== null && typeof input === 'object' && Reflect.get(input, 'value') === false ? 'off' : 'on'}`
           : name === 'run_screen_action'

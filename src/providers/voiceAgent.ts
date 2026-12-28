@@ -162,6 +162,9 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
         let endRequested = false;
         // Cut off by the app: the rest of this reply is dropped until the server notices.
         let muted = false;
+        // The cut-off reply's id: its trailing chunks must not unmute (reply is cleared on cut,
+        // so comparing against reply.id alone would let the very next chunk through).
+        let cutReplyId: string | undefined;
         // The reply playing, for "how much did the user hear" when it's cut off.
         let reply: { id?: string; startedAt: number; queuedMs: number } | null = null;
         let replyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -228,6 +231,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
         const stopReply = () => {
           mic.flush();
           clearTimeout(replyTimer);
+          if (reply?.id) cutReplyId = reply.id;
           const heardMs = reply ? Math.max(0, Math.min(reply.queuedMs, Date.now() - reply.startedAt)) : 0;
           if (reply && protocol.interrupted) send(...protocol.interrupted({ replyId: reply.id, heardMs: Math.round(heardMs) }));
           reply = null;
@@ -297,10 +301,14 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               outRate = event.outputRate ?? outRate;
               break;
             case 'audio': {
-              if (muted && event.replyId && event.replyId !== reply?.id) muted = false; // a new reply
+              // A new reply (different id from both the playing and the cut-off one) unmutes.
+              if (muted && event.replyId && event.replyId !== reply?.id && event.replyId !== cutReplyId) muted = false;
               if (muted || session.away || !event.base64) break;
               const pcm = convert(event.base64, outRate, RATE);
-              if (!reply || (event.replyId && event.replyId !== reply.id)) reply = { id: event.replyId, startedAt: Date.now(), queuedMs: 0 };
+              if (!reply || (event.replyId && event.replyId !== reply.id)) {
+                reply = { id: event.replyId, startedAt: Date.now(), queuedMs: 0 };
+                if (event.replyId && event.replyId !== cutReplyId) cutReplyId = undefined;
+              }
               // PCM16 mono 24 kHz: 48 bytes per ms, 4 base64 characters per 3 bytes.
               reply.queuedMs += (pcm.length * 3) / 4 / 48;
               session.emit({ type: 'agent-audio', level: mic.play(pcm) });
@@ -325,12 +333,15 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               break;
             case 'user-speaking':
               // The server heard the user talk over the agent and stopped its reply (if the app cut
-              // in first, this confirms it: the next audio is a new reply).
+              // in first, this confirms it: the next audio is a new reply). A reply cut here keeps
+              // muted set (its trailing chunks are dropped by the audio case); only a reply with a
+              // different id, or the final transcript below, unmutes again.
               if (!muted && reply) {
                 stopReply();
+                muted = true;
                 session.emit({ type: 'interrupted' });
               } else mic.flush();
-              muted = false;
+              if (cutReplyId === undefined) muted = false;
               session.emit({ type: 'user-speaking' });
               break;
             case 'tool-calls':

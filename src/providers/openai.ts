@@ -96,8 +96,9 @@ export function openAIChatModel(opts: OpenAIChatModelOptions): AgentModel {
     try {
       res = await fetch(opts.endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...opts.headers },
-        body: JSON.stringify({ model, messages: forWire(messages), tools, tool_choice: 'auto', ...opts.extraBody }),
+        headers: { ...opts.headers, 'Content-Type': 'application/json' },
+        // Core fields last: extraBody may tune a request, never replace its shape.
+        body: JSON.stringify({ ...opts.extraBody, model, messages: forWire(messages), tools, tool_choice: 'auto' }),
         signal: attempt.signal,
       });
       json = await res.json().catch(() => null);

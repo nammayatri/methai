@@ -130,22 +130,61 @@ const regexList: Check = (v, path, errors) => {
   });
 };
 
+const finiteCount = (positive = false): Check => (v, path, errors) => {
+  if (v === undefined) return;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (positive && v === 0)) {
+    errors.push(`${path} should be a ${positive ? 'positive' : 'non-negative finite'} number`);
+  }
+};
+
+/** A URL on the secure scheme; the plain one only on localhost (dev relays). */
+const secureUrl = (secure: string, plain: string): Check => (v, path, errors) => {
+  if (v === undefined) return;
+  if (typeof v !== 'string') return void is('string')(v, path, errors);
+  // A backslash is a path separator to URL parsers but not to the host split below
+  // (http://evil.com\@localhost/ would otherwise pose as localhost).
+  if (v.includes('\\')) return void errors.push(`${path} is not a URL: ${v}`);
+  const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)/i.exec(v.trim());
+  if (!m) return void errors.push(`${path} is not a URL: ${v}`);
+  const hostPort = m[2].split('@').pop() ?? '';
+  const host = (hostPort.startsWith('[') ? hostPort.split(']')[0] + ']' : hostPort.split(':')[0]).toLowerCase();
+  const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (`${m[1].toLowerCase()}:` !== secure && !(local && `${m[1].toLowerCase()}:` === plain)) {
+    errors.push(`${path} must use ${secure} (${plain} only on localhost): ${v}`);
+  }
+};
+
+/** Fields the library itself sets on every model request; a config may not override them. */
+const RESERVED_BODY_KEYS = ['model', 'messages', 'tools', 'tool_choice', 'stream'];
+const extraBody: Check = (v, path, errors) => {
+  is('object')(v, path, errors);
+  if (v && typeof v === 'object') {
+    for (const k of RESERVED_BODY_KEYS) if (k in (v as any)) errors.push(`${path} must not set ${k} (the library sets it)`);
+  }
+};
+const headers: Check = (v, path, errors) => {
+  stringMap(v, path, errors);
+  if (v && typeof v === 'object') {
+    for (const k of Object.keys(v as any)) if (k.toLowerCase() === 'content-type') errors.push(`${path} must not set Content-Type`);
+  }
+};
+
 const chatModel = shape({
-  endpoint: required(is('string')),
+  endpoint: required(secureUrl('https:', 'http:')),
   model: required(is('string')),
   fallbackModels: stringList,
-  attemptTimeoutMs: is('number'),
-  cooldownMs: is('number'),
-  extraBody: is('object'),
-  headers: stringMap,
-  timeoutMs: is('number'),
+  attemptTimeoutMs: finiteCount(),
+  cooldownMs: finiteCount(),
+  extraBody,
+  headers,
+  timeoutMs: finiteCount(),
 });
 
 const voiceChecks: Record<string, Record<string, Check>> = {
   device: { model: required(chatModel),
-    listen: shape({ endpoint: required(is('string')), model: required(is('string')), language: is('string'), endSilenceMs: is('number') }),
+    listen: shape({ endpoint: required(secureUrl('https:', 'http:')), model: required(is('string')), language: is('string'), endSilenceMs: finiteCount() }),
   },
-  'openai-realtime': { url: required(is('string')), voice: is('string'), turnDetection: oneOf('semantic', 'server'), eagerness: oneOf('low', 'medium', 'high', 'auto') },
+  'openai-realtime': { url: required(secureUrl('wss:', 'ws:')), voice: is('string'), turnDetection: oneOf('semantic', 'server'), eagerness: oneOf('low', 'medium', 'high', 'auto') },
 };
 
 const voice: Check = (v, path, errors) => {
@@ -166,12 +205,12 @@ const assistant = shape({
   stopPhrases: stringList,
   speakProgress: is('boolean'),
   voiceInterruptions: oneOf('smart', 'off', 'raw'),
-  resumeWithinMs: is('number'),
-  maxSteps: is('number'),
-  maxTurns: is('number'),
-  noSpeechTimeoutMs: is('number'),
-  followUpTimeoutMs: is('number'),
-  idleTimeoutMs: is('number'),
+  resumeWithinMs: finiteCount(),
+  maxSteps: finiteCount(true),
+  maxTurns: finiteCount(true),
+  noSpeechTimeoutMs: finiteCount(),
+  followUpTimeoutMs: finiteCount(),
+  idleTimeoutMs: finiteCount(),
   systemPrompt: is('string'),
 });
 
