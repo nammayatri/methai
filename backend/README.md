@@ -54,9 +54,10 @@ crates/voice_assistant_service/
     providers/
       llm/                 chat models: mod.rs (one step, log summary), grid.rs (adds the key)
       realtime/            speech-to-speech: mod.rs, grid.rs (opens Grid's /realtime with the key)
-    rate_limit/          per-user limit (set to 0 to turn off)
+    rate_limit/          per-user limits (set to 0 to turn off)
+      sessions.rs          voice sessions per user, one count each in Redis
       window.rs            Namma Yatri's sliding window per user (mobility-core SlidingWindowLimiter)
-      store.rs             Redis / Redis Cluster: one Lua script checks and counts atomically
+      store.rs             Redis / Redis Cluster: the scripts behind that count
       open.rs              open realtime sockets per user
       middleware.rs        the axum layer; 429 HITS_LIMIT_EXCEED with Retry-After
 analytics/             Kafka topics and the ClickHouse tables (with their Kafka queue tables) for session events
@@ -82,8 +83,9 @@ Settings are read from `.env` (variables already set in the shell win):
 | `RIDER_AUTH_URL` / `RIDER_AUTH_API_KEY` | – (required for `backend`) | the rider backend's `/internal/auth` and its internal api-key (key also from `~/.config/voice-assistant/rider-auth-key`) |
 | `DRIVER_AUTH_URL` / `DRIVER_AUTH_API_KEY` | – (driver app off) | the same for the driver backend (`~/.config/voice-assistant/driver-auth-key`) |
 | `AUTH_CACHE_SECS` | `300` | how long a token check is remembered |
-| `REDIS_URL` / `REDIS_CLUSTER` | – / `false` | where rate-limit counts live (shared by all pods); unset = in memory |
-| `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window |
+| `REDIS_URL` / `REDIS_CLUSTER` | – / `false` | where the session counts live, shared by all pods; `true` when it is a cluster; unset = in memory |
+| `SESSION_RATE_LIMIT` / `_WINDOW_SECS` | `20` / `7200` | voice sessions per user per window; `0` = off |
+| `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window, on each pod |
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
 | `GRID_API_KEY` | else `~/.config/grid/key` | without it `/chat` answers 500 "No Grid key" |
 | `REALTIME_MODELS` | – (realtime off) | realtime models (comma-separated); `/realtime` uses the first |
@@ -121,18 +123,20 @@ is never logged. Use the backends' `voiceAssistantServiceKey` (each backend acce
 
 ## Rate limits (`src/rate_limit/`)
 
-Same as the Namma Yatri backend (`mobility-core` `Kernel.Utils.SlidingWindowLimiter`): a sliding
-window per user with `{limit, limitResetTimeInSec}`, counts in Redis under
-`BAP:VoiceAssistant:api:{<userId>}:hitsCount:<window>` (expire after 2 windows), and over the limit a
-429 with `{"errorCode":"HITS_LIMIT_EXCEED","errorMessage":"Hits limit reached. Try again in N sec."}`
-and `Retry-After`. Unlike theirs, the check and the count are one Lua script, so simultaneous
-requests can't both slip through.
+Over a limit the answer is Namma Yatri's 429, `{"errorCode":"HITS_LIMIT_EXCEED","errorMessage":"Hits limit
+reached. Try again in N sec."}`, with `Retry-After`.
 
-- Redis down or erroring: requests go through (logged); a broken limiter never locks users out.
-  Unreachable at start: counts stay in memory on each pod.
-- Our own small Redis is the plan; the rider-app Redis also works (`REDIS_CLUSTER=true` if it is a cluster).
+- **Voice sessions per user** (`SESSION_RATE_LIMIT` in `SESSION_RATE_LIMIT_WINDOW_SECS`): one key per user in
+  Redis, `BAP:VoiceAssistant:sessions:{<userId>}`, holding how many sessions they started. It expires that long
+  after the first one; later ones don't extend it. All pods share it. Only sessions that reached the model count.
+- **Requests per user** (`API_RATE_LIMIT`): the backend's sliding window (`mobility-core`
+  `Kernel.Utils.SlidingWindowLimiter`), in each pod's memory.
+- Redis (or Valkey) can be a single one or a cluster: set `REDIS_CLUSTER` to match.
+- Redis down or slow (over 500 ms): sessions go through (logged); a broken limiter never locks users out.
+  Unreachable at start, or `REDIS_CLUSTER` set wrong: each pod counts in its own memory until it restarts.
 - With `AUTH_MODE=off` every request is the same user (`local`).
-- Test against a local Redis: `REDIS_TEST_URL=redis://127.0.0.1:6379 cargo test`.
+- Test against a local Redis, a local cluster or both: `REDIS_TEST_URL=redis://127.0.0.1:6379
+  REDIS_CLUSTER_TEST_URL=redis://127.0.0.1:<port> cargo test`.
 
 ## Logs
 
