@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::store::Redis;
 use crate::{common::log, environment::RateLimitOptions};
 
@@ -6,7 +8,7 @@ use crate::{common::log, environment::RateLimitOptions};
 pub struct Sessions {
     limit: u32,
     secs: u64,
-    redis: Redis,
+    redis: Arc<Redis>,
 }
 
 fn key(user: &str) -> String {
@@ -15,15 +17,8 @@ fn key(user: &str) -> String {
 
 impl Sessions {
     /// None when the limit is 0 (off).
-    pub fn new(o: &RateLimitOptions, redis: Redis) -> Option<Self> {
+    pub fn new(o: &RateLimitOptions, redis: Arc<Redis>) -> Option<Self> {
         (o.limit != 0).then(|| Self { limit: o.limit, secs: o.limit_reset_time_in_sec.max(1), redis })
-    }
-
-    pub async fn connect(&self) {
-        match self.redis.connect().await {
-            Ok(()) => log("session limit in redis"),
-            Err(e) => log(&format!("session limit: can't use redis, sessions go through uncounted until it answers: {e}")),
-        }
     }
 
     /// Ok when the user may start another session, or Err(seconds until they can). Lets them through if
@@ -54,7 +49,7 @@ mod tests {
     use super::*;
 
     fn pod(limit: u32, url: &str, cluster: bool) -> Option<Sessions> {
-        Sessions::new(&RateLimitOptions { limit, limit_reset_time_in_sec: 3 }, Redis::new(url, cluster))
+        Sessions::new(&RateLimitOptions { limit, limit_reset_time_in_sec: 3 }, Arc::new(Redis::new(url, cluster)))
     }
 
     #[tokio::test]

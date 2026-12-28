@@ -20,7 +20,7 @@ data:
   REDIS_CLUSTER: "false"
   SESSION_RATE_LIMIT: "20"
   SESSION_RATE_LIMIT_WINDOW_SECS: "7200"
-  # Requests per rider, on each pod.
+  # Requests per rider, counted there too.
   API_RATE_LIMIT: "120"
   API_RATE_LIMIT_WINDOW_SECS: "60"
 
