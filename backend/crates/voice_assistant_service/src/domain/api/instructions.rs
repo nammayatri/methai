@@ -16,6 +16,14 @@ pub struct SessionInstructions {
     past_locations: bool,
 }
 
+/// A session.update frame with our instructions in place, and what the session's event records of it.
+pub struct Edited {
+    pub frame: String,
+    pub from: ContextFrom,
+    pub app_version: Option<String>,
+    pub past_locations: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ContextFrom {
     Unmarked,
@@ -70,21 +78,21 @@ impl SessionInstructions {
         (place(&marked.render(newer), rules, self.at), from)
     }
 
-    /// The session.update frame with our instructions in place, where its app context came from, and
-    /// the app's version (from its <app-vars>), for the session's event.
-    pub fn edit(&self, frame: &str) -> Option<(String, ContextFrom, Option<String>)> {
+    pub fn edit(&self, frame: &str) -> Option<Edited> {
         let mut from = ContextFrom::Unmarked;
-        let mut version = None;
-        let edited = edit_instructions(frame, |app, session| {
+        let mut app_version = None;
+        let mut places = 0;
+        let frame = edit_instructions(frame, |app, session| {
             if self.past_locations {
                 past_locations::add(session, app);
             }
-            version = Marked::parse(app).app_version().map(str::to_string);
+            places = past_locations::count(session);
+            app_version = Marked::parse(app).app_version().map(str::to_string);
             let (text, f) = self.instructions(app);
             from = f;
             text
         })?;
-        Some((edited, from, version))
+        Some(Edited { frame, from, app_version, past_locations: places })
     }
 }
 
@@ -110,7 +118,7 @@ mod tests {
     fn past_locations_only_for_a_model_that_takes_them() {
         let app = "Rules.\n\nAbout the user:\nSaved places: Home: HSR Layout";
         let frame = serde_json::json!({"type": "session.update", "session": {"instructions": app}}).to_string();
-        let sent = |on| -> serde_json::Value { serde_json::from_str(&session(vec![]).with_past_locations(on).edit(&frame).unwrap().0).unwrap() };
+        let sent = |on| -> serde_json::Value { serde_json::from_str(&session(vec![]).with_past_locations(on).edit(&frame).unwrap().frame).unwrap() };
         assert_eq!(sent(true)["session"]["x_juspay"]["past_locations"][0]["name"], "HSR Layout");
         assert!(sent(true)["session"]["instructions"].as_str().unwrap().contains("Home: HSR Layout"));
         assert!(sent(false)["session"].get("x_juspay").is_none());
@@ -162,7 +170,7 @@ mod tests {
     fn edits_only_session_updates() {
         let s = session(vec![row(false, Some("Newer."), None, None)]);
         let frame = serde_json::json!({"type": "session.update", "session": {"instructions": app("3.6.0")}}).to_string();
-        let (edited, from, version) = s.edit(&frame).unwrap();
+        let Edited { frame: edited, from, app_version: version, .. } = s.edit(&frame).unwrap();
         assert_eq!(from, ContextFrom::Default);
         assert_eq!(version.as_deref(), Some("3.6.0"));
         let sent: serde_json::Value = serde_json::from_str(&edited).unwrap();

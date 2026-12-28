@@ -75,7 +75,14 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         }
         let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
-        log(&format!("realtime {model} {:.0}s {end:?}  rider={} context={context:?}", t0.elapsed().as_secs_f64(), rider.id));
+        log(&format!(
+            "realtime {model} {:.0}s {end:?}  rider={} context={context:?} session={} model_session={} past_locations={}",
+            t0.elapsed().as_secs_f64(),
+            rider.id,
+            stats.id,
+            stats.model_session_id,
+            stats.past_locations
+        ));
         let who = Who { id: &rider.id, app: rider.app, city: rider.city.as_deref() };
         events.publish(rider.app, rider.id.clone(), stats.to_event(&who, &model, &format!("{end:?}")));
     })
@@ -109,10 +116,10 @@ async fn relay(
                     Some(Ok(AppMsg::Text(t))) => {
                         stats.on_app_text(t.as_str());
                         let text = match instructions.edit(t.as_str()) {
-                            Some((edited, from, version)) => {
-                                context = from;
-                                stats.on_instructions(&format!("{from:?}"), version);
-                                edited
+                            Some(edited) => {
+                                context = edited.from;
+                                stats.on_instructions(&format!("{context:?}"), edited.app_version, edited.past_locations);
+                                edited.frame
                             }
                             None => t.as_str().to_string(),
                         };

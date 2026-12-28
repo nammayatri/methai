@@ -146,7 +146,8 @@ itself (a Kafka-engine `*_queue` table and a `*_mv` view per table, as the backe
 `voice_assistant.rider_sessions` and `voice_assistant.driver_sessions`.
 Fields: `id` (the session's id), `started_at` (unix seconds), `rider_id` (or `driver_id`), `city_id`, `app_version`, `context` (where the app
 context came from: City, Default, App or Unmarked), `model`, `end_reason`, `duration_ms`, `first_audio_ms`, `user_turns`,
-`responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`.
+`responses`, `tool_calls`, `errors`, `last_error`, `model_close_code`, `model_close_reason`,
+`model_session_id` (the model provider's own id, to look the session up on their side), `past_locations` (how many places were sent).
 Counts and reasons only: no audio, no transcripts. Sending happens in the background; if Kafka is
 down the event is dropped with a log line and the session is unaffected. Without `KAFKA_BROKERS`
 nothing is sent.
