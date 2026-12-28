@@ -83,7 +83,7 @@ Settings are read from `.env` (variables already set in the shell win):
 | `RIDER_AUTH_URL` / `RIDER_AUTH_API_KEY` | – (required for `backend`) | the rider backend's `/internal/auth` and its internal api-key (key also from `~/.config/voice-assistant/rider-auth-key`) |
 | `DRIVER_AUTH_URL` / `DRIVER_AUTH_API_KEY` | – (driver app off) | the same for the driver backend (`~/.config/voice-assistant/driver-auth-key`) |
 | `AUTH_CACHE_SECS` | `300` | how long a token check is remembered |
-| `REDIS_URL` / `REDIS_CLUSTER` | – / `false` | where the session counts live, shared by all pods; `true` when it is a cluster; unset = in memory |
+| `REDIS_URL` / `REDIS_CLUSTER` | `redis://127.0.0.1:6379` / `false` | where the session counts live, shared by all pods: a single Redis, or a cluster with `true` |
 | `SESSION_RATE_LIMIT` / `_WINDOW_SECS` | `20` / `7200` | voice sessions per user per window; `0` = off |
 | `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window, on each pod |
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
@@ -131,9 +131,9 @@ reached. Try again in N sec."}`, with `Retry-After`.
   after the first one; later ones don't extend it. All pods share it. Only sessions that reached the model count.
 - **Requests per user** (`API_RATE_LIMIT`): the backend's sliding window (`mobility-core`
   `Kernel.Utils.SlidingWindowLimiter`), in each pod's memory.
-- Redis (or Valkey) can be a single one or a cluster: set `REDIS_CLUSTER` to match.
-- Redis down or slow (over 500 ms): sessions go through (logged); a broken limiter never locks users out.
-  Unreachable at start, or `REDIS_CLUSTER` set wrong: each pod counts in its own memory until it restarts.
+- Redis (or Valkey) is a single one unless `REDIS_CLUSTER=true`.
+- Redis down or slow (over 500 ms), or `REDIS_CLUSTER` set wrong: sessions go through uncounted (logged, also
+  at start); a broken limiter never locks users out. Each new session tries Redis again.
 - With `AUTH_MODE=off` every request is the same user (`local`).
 - Test against a local Redis, a local cluster or both: `REDIS_TEST_URL=redis://127.0.0.1:6379
   REDIS_CLUSTER_TEST_URL=redis://127.0.0.1:<port> cargo test`.

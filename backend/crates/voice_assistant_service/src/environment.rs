@@ -44,8 +44,8 @@ pub struct RateLimitOptions {
 /// Rate limits (see rate_limit/).
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Where the session counts live, shared by all pods; unset = in memory (local runs).
-    pub redis_url: Option<String>,
+    /// Where the session counts live, shared by all pods. A single Redis unless `redis_cluster`.
+    pub redis_url: String,
     pub redis_cluster: bool,
     /// Per rider (or driver), all routes together.
     pub api: RateLimitOptions,
@@ -200,7 +200,7 @@ impl Config {
             auth,
             auth_cache: Duration::from_secs(var("AUTH_CACHE_SECS", "300").parse()?),
             limits: Limits {
-                redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
+                redis_url: var("REDIS_URL", "redis://127.0.0.1:6379"),
                 redis_cluster: var("REDIS_CLUSTER", "false") == "true",
                 api: rate_limit("API", "120", "60")?,
                 sessions: rate_limit("SESSION", "20", "7200")?,

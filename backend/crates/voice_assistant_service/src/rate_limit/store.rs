@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use redis::{ErrorKind, RedisError, RedisResult, Script, ScriptInvocation, aio::ConnectionManager, cluster_async::ClusterConnection};
+use tokio::sync::OnceCell;
 
 /// The cluster client retries for minutes on its own; nobody waits longer than this for a count.
 const ANSWER: Duration = Duration::from_millis(500);
@@ -20,30 +21,31 @@ return 0
 ";
 
 /// A single Redis (or Valkey) or a cluster of them. Every script uses one key, so both work the same.
+/// If it can't be reached, the next call tries again.
+pub struct Redis {
+    url: String,
+    cluster: bool,
+    connection: OnceCell<Connection>,
+}
+
 #[derive(Clone)]
-pub enum Redis {
+enum Connection {
     Single(ConnectionManager),
     Cluster(ClusterConnection),
 }
 
 impl Redis {
-    pub async fn connect(url: &str, cluster: bool) -> RedisResult<Self> {
-        let connect = async {
-            Ok(if cluster {
-                Self::Cluster(redis::cluster::ClusterClient::new(vec![url])?.get_async_connection().await?)
-            } else {
-                let mut c = redis::Client::open(url)?.get_connection_manager().await?;
-                // One node of a cluster answers too, but only for its own share of the keys.
-                let info: String = redis::cmd("INFO").arg("cluster").query_async(&mut c).await?;
-                if info.contains("cluster_enabled:1") {
-                    return Err(RedisError::from((ErrorKind::InvalidClientConfig, "it is a cluster: set REDIS_CLUSTER=true")));
-                }
-                Self::Single(c)
-            })
-        };
-        let redis = in_time(CONNECT, connect).await?;
-        redis.wait("BAP:VoiceAssistant:sessions:{start}", 1).await?;
-        Ok(redis)
+    pub fn new(url: &str, cluster: bool) -> Self {
+        Self { url: url.to_string(), cluster, connection: OnceCell::new() }
+    }
+
+    /// Connects ahead of the first session, so a wrong address or REDIS_CLUSTER shows at start.
+    pub async fn connect(&self) -> RedisResult<()> {
+        in_time(CONNECT, self.connection()).await.map(drop)
+    }
+
+    async fn connection(&self) -> RedisResult<Connection> {
+        self.connection.get_or_try_init(|| open(&self.url, self.cluster)).await.cloned()
     }
 
     pub async fn wait(&self, key: &str, limit: u32) -> RedisResult<u64> {
@@ -56,13 +58,26 @@ impl Redis {
 
     async fn run(&self, call: &ScriptInvocation<'_>) -> RedisResult<u64> {
         let answer = async {
-            match self {
-                Self::Single(c) => call.invoke_async(&mut c.clone()).await,
-                Self::Cluster(c) => call.invoke_async(&mut c.clone()).await,
+            match self.connection().await? {
+                Connection::Single(mut c) => call.invoke_async(&mut c).await,
+                Connection::Cluster(mut c) => call.invoke_async(&mut c).await,
             }
         };
         in_time(ANSWER, answer).await
     }
+}
+
+async fn open(url: &str, cluster: bool) -> RedisResult<Connection> {
+    if cluster {
+        return Ok(Connection::Cluster(redis::cluster::ClusterClient::new(vec![url])?.get_async_connection().await?));
+    }
+    let mut c = redis::Client::open(url)?.get_connection_manager().await?;
+    // One node of a cluster answers too, but only for its own share of the keys.
+    let info: String = redis::cmd("INFO").arg("cluster").query_async(&mut c).await?;
+    if info.contains("cluster_enabled:1") {
+        return Err(RedisError::from((ErrorKind::InvalidClientConfig, "it is a cluster: set REDIS_CLUSTER=true")));
+    }
+    Ok(Connection::Single(c))
 }
 
 async fn in_time<T>(limit: Duration, work: impl Future<Output = RedisResult<T>>) -> RedisResult<T> {

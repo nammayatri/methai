@@ -14,9 +14,9 @@ data:
   # DRIVER_AUTH_URL: "http://<driver-app-service>.<namespace>.svc.cluster.local:8016/internal/auth"
   AUTH_CACHE_SECS: "300"
 
-  # Voice sessions per rider (0 = off), counted in Redis for all pods; REDIS_CLUSTER "true" when it is a
-  # cluster. Without REDIS_URL each pod counts its own (fine for one pod).
-  # REDIS_URL: "redis://<master-redis>:6379"
+  # Voice sessions per rider (0 = off), counted in Redis for all pods: a single Redis, or a cluster with
+  # REDIS_CLUSTER "true".
+  REDIS_URL: "redis://<redis>:6379" # TODO
   REDIS_CLUSTER: "false"
   SESSION_RATE_LIMIT: "20"
   SESSION_RATE_LIMIT_WINDOW_SECS: "7200"

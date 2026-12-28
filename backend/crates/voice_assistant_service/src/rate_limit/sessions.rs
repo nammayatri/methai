@@ -1,23 +1,12 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
-    time::{Duration, Instant},
-};
-
-use moka::future::Cache;
-
 use super::store::Redis;
 use crate::{common::log, environment::RateLimitOptions};
 
-/// Voice sessions per user: one count each, which goes away `limitResetTimeInSec` after the first
-/// session. In Redis the count is shared by all pods; without it each pod keeps its own.
+/// Voice sessions per user: one count each in Redis, shared by all pods, which goes away
+/// `limitResetTimeInSec` after the first session.
 pub struct Sessions {
     limit: u32,
     secs: u64,
-    redis: Option<Redis>,
-    memory: Cache<String, Arc<(Instant, AtomicU32)>>,
+    redis: Redis,
 }
 
 fn key(user: &str) -> String {
@@ -26,84 +15,79 @@ fn key(user: &str) -> String {
 
 impl Sessions {
     /// None when the limit is 0 (off).
-    pub fn new(o: &RateLimitOptions, redis: Option<Redis>) -> Option<Self> {
-        if o.limit == 0 {
-            return None;
+    pub fn new(o: &RateLimitOptions, redis: Redis) -> Option<Self> {
+        (o.limit != 0).then(|| Self { limit: o.limit, secs: o.limit_reset_time_in_sec.max(1), redis })
+    }
+
+    pub async fn connect(&self) {
+        match self.redis.connect().await {
+            Ok(()) => log("session limit in redis"),
+            Err(e) => log(&format!("session limit: can't use redis, sessions go through uncounted until it answers: {e}")),
         }
-        let secs = o.limit_reset_time_in_sec.max(1);
-        let memory = Cache::builder().max_capacity(500_000).time_to_live(Duration::from_secs(secs)).build();
-        Some(Self { limit: o.limit, secs, redis, memory })
     }
 
     /// Ok when the user may start another session, or Err(seconds until they can). Lets them through if
     /// Redis fails: a broken limiter must not lock every rider out.
     pub async fn check(&self, user: &str) -> Result<(), u64> {
-        let wait = match &self.redis {
-            Some(redis) => redis.wait(&key(user), self.limit).await.unwrap_or_else(|e| {
+        match self.redis.wait(&key(user), self.limit).await {
+            Ok(0) => Ok(()),
+            Ok(secs) => Err(secs),
+            Err(e) => {
                 log(&format!("session limit: redis error, letting it through: {e}"));
-                0
-            }),
-            None => match self.memory.get(user).await {
-                Some(m) if m.1.load(Ordering::Relaxed) >= self.limit => self.secs.saturating_sub(m.0.elapsed().as_secs()).max(1),
-                _ => 0,
-            },
-        };
-        if wait == 0 { Ok(()) } else { Err(wait) }
+                Ok(())
+            }
+        }
     }
 
     /// Counts a session that did start (one the model refused costs the user nothing).
     pub async fn count(&self, user: &str) {
-        if let Some(redis) = &self.redis {
-            if let Err(e) = redis.add(&key(user), self.secs).await {
-                log(&format!("session limit: redis error, session not counted: {e}"));
-            }
-            return;
+        if let Err(e) = self.redis.add(&key(user), self.secs).await {
+            log(&format!("session limit: redis error, session not counted: {e}"));
         }
-        let count = self.memory.get_with(user.to_string(), async { Arc::new((Instant::now(), AtomicU32::new(0))) }).await;
-        count.1.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
-    fn opts(limit: u32, limit_reset_time_in_sec: u64) -> RateLimitOptions {
-        RateLimitOptions { limit, limit_reset_time_in_sec }
-    }
-
-    /// Two "pods" with the same limit of 2 in 3 seconds.
-    async fn two_then_wait_then_two_again(pod_a: Sessions, pod_b: Sessions) {
-        let user = format!("test-{}", fastrand::u64(..));
-        assert_eq!(pod_a.check(&user).await, Ok(()));
-        pod_a.count(&user).await;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(pod_b.check(&user).await, Ok(()));
-        pod_b.count(&user).await;
-        assert!(matches!(pod_a.check(&user).await, Err(1..=2)));
-        assert!(matches!(pod_b.check(&user).await, Err(1..=2)));
-        assert_eq!(pod_a.check(&format!("{user}-other")).await, Ok(()));
-        // 3 seconds after the first session, not the second.
-        tokio::time::sleep(Duration::from_millis(1900)).await;
-        assert_eq!(pod_a.check(&user).await, Ok(()));
+    fn pod(limit: u32, url: &str, cluster: bool) -> Option<Sessions> {
+        Sessions::new(&RateLimitOptions { limit, limit_reset_time_in_sec: 3 }, Redis::new(url, cluster))
     }
 
     #[tokio::test]
-    async fn counts_in_memory_and_zero_is_off() {
-        assert!(Sessions::new(&opts(0, 60), None).is_none());
-        let pod = || Sessions::new(&opts(2, 3), None).unwrap();
-        let one = pod();
-        let same = Sessions { memory: one.memory.clone(), ..pod() };
-        two_then_wait_then_two_again(one, same).await;
+    async fn zero_is_off_and_no_redis_lets_everyone_through() {
+        assert!(pod(0, "redis://127.0.0.1:1", false).is_none());
+        for cluster in [false, true] {
+            let pod = pod(1, "redis://127.0.0.1:1", cluster).unwrap();
+            for _ in 0..2 {
+                assert_eq!(pod.check("a").await, Ok(()));
+                pod.count("a").await;
+            }
+        }
     }
 
-    /// Against a local Redis (REDIS_TEST_URL) and a local cluster (REDIS_CLUSTER_TEST_URL); skipped without.
+    /// Two pods, 2 sessions in 3 seconds. Against a local Redis (REDIS_TEST_URL) and a local cluster
+    /// (REDIS_CLUSTER_TEST_URL); skipped without.
     #[tokio::test]
     async fn pods_share_the_count_in_redis_and_in_a_cluster() {
         for (name, cluster) in [("REDIS_TEST_URL", false), ("REDIS_CLUSTER_TEST_URL", true)] {
             let Ok(url) = std::env::var(name) else { continue };
-            let pod = async || Sessions::new(&opts(2, 3), Some(Redis::connect(&url, cluster).await.unwrap())).unwrap();
-            two_then_wait_then_two_again(pod().await, pod().await).await;
+            let (a, b) = (pod(2, &url, cluster).unwrap(), pod(2, &url, cluster).unwrap());
+            let user = format!("test-{}", fastrand::u64(..));
+            assert_eq!(a.check(&user).await, Ok(()));
+            a.count(&user).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(b.check(&user).await, Ok(()));
+            b.count(&user).await;
+            assert!(matches!(a.check(&user).await, Err(1..=2)));
+            assert!(matches!(b.check(&user).await, Err(1..=2)));
+            assert_eq!(a.check(&format!("{user}-other")).await, Ok(()));
+            // 3 seconds after the first session, not the second.
+            tokio::time::sleep(Duration::from_millis(1900)).await;
+            assert_eq!(a.check(&user).await, Ok(()));
         }
     }
 }
