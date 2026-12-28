@@ -8,6 +8,7 @@ import { currentRootOf, fiberOfInstance, type Fiber } from './fiber';
 import { formatSnapshot, parseArgs, SCROLL_TOOL, toolCallToAction, WAIT_TOOL } from '../agent/llm';
 import { scrollScreen, type ScrollDirection } from './scroll';
 import { measureEntries, measureTexts } from './measure';
+import { installNetworkWatch, network } from './network';
 import type { ActionResult, CaptureOptions, ScreenAction, ScreenElement, ScreenSnapshot } from './types';
 
 export interface ToolCallResult {
@@ -26,6 +27,8 @@ export interface ExecuteOptions {
   maxSettleMs?: number;
   /** Longest to wait while an <AIBusy when> section is loading (it may need longer than maxSettleMs). Default 10000ms. */
   busyMaxMs?: number;
+  /** Longest to wait for the server calls the action set off. Default 8000ms. */
+  callsMaxMs?: number;
 }
 
 export interface SettleOptions {
@@ -44,11 +47,21 @@ export interface SettleOptions {
   idleGiveUpMs?: number;
   /** While an <AIBusy when> section is loading, keep waiting up to this long (past maxMs). Default 10000ms. */
   busyMaxMs?: number;
+  /**
+   * Also wait for the app's server calls started from this moment (Date.now()) on, then for the
+   * screen to redraw with the reply. Default: the calls running when the wait begins and later ones.
+   */
+  callsSince?: number;
+  /** Longest to wait for those calls (past maxMs). Default 8000ms. */
+  callsMaxMs?: number;
+  /** Give the app this long to start a call, if none has yet: a search waits for the typing to end. Default 0. */
+  callStartMs?: number;
 }
 
 export interface SettleResult {
   changed: boolean;
   settled: boolean;
+  /** Still loading: a spinner shows, or the app is still waiting for its server. */
   loading: boolean;
   waitedMs: number;
 }
@@ -64,6 +77,10 @@ export type ScreenContextEvent =
 export type VoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 const nextFrame = () => new Promise<void>(resolve => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16)));
+/** After the server replied, the screen gets this long (ms) to start showing it. */
+const REDRAW_MS = 1000;
+/** A search box calls its server only once the typing has stopped for a while (800ms is common). */
+const TYPING_CALL_MS = 1000;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** A finger that moves further than this (px) is scrolling, not tapping. */
@@ -104,7 +121,10 @@ export class ScreenContextController {
   setActive(active: boolean): void {
     const was = this.active;
     this.activeCount = Math.max(0, this.activeCount + (active ? 1 : -1));
-    if (was !== this.active) this.emit({ type: 'active', active: this.active });
+    if (was === this.active) return;
+    if (this.active) installNetworkWatch();
+    network.watch(this.active);
+    this.emit({ type: 'active', active: this.active });
   }
 
   subscribe(listener: (event: ScreenContextEvent) => void): () => void {
@@ -188,13 +208,20 @@ export class ScreenContextController {
   /**
    * Waits for the screen to stop changing: React re-rendered, navigation finished animating, data
    * that loads after a tap arrived and spinners went away. Resolves early once it is quiet.
+   *
+   * A press often redraws twice: at once (the user's own message in a chat), then with the server's
+   * reply (the next question). So a still screen isn't enough while a call is running, and after the
+   * reply the screen must have redrawn too (or had its chance to).
    */
-  async waitForSettle({ quietMs = 350, maxMs = 3000, untilChanged = false, spinnerGraceMs = 1500, idleGiveUpMs, busyMaxMs = 10000 }: SettleOptions = {}): Promise<SettleResult> {
+  async waitForSettle({ quietMs = 350, maxMs = 3000, untilChanged = false, spinnerGraceMs = 1500, idleGiveUpMs, busyMaxMs = 10000, callsSince, callsMaxMs = 8000, callStartMs = 0 }: SettleOptions = {}): Promise<SettleResult> {
     const start = Date.now();
     const first = this.signature().sig;
     let last = first;
     let quietSince = start;
     let changed = false;
+    const since = callsSince ?? network.oldestRunning() ?? start;
+    let sigInCall = first; // the screen as last seen before the server's reply
+    let repliedAt: number | undefined;
     for (;;) {
       await sleep(100);
       const now = Date.now();
@@ -204,16 +231,25 @@ export class ScreenContextController {
         quietSince = now;
       }
       if (sig !== first) changed = true;
+      const calls = network.since(since);
+      // A reply that came since the last look: `last` may already show it, the look before didn't.
+      if (calls.running) sigInCall = sig;
+      if (calls.endedAt !== undefined) repliedAt = calls.endedAt;
+      const redrawing = !calls.running && repliedAt !== undefined && sig === sigInCall && now - repliedAt < REDRAW_MS;
+      const mayStillCall = !calls.running && calls.endedAt === undefined && now - start < callStartMs;
+      const waitingForServer = (calls.running || redrawing || mayStillCall) && now - start < callsMaxMs;
       // A bare spinner may never stop (a "searching…" animation), so it only blocks for a while; a
       // section the app marked busy blocks until it says it's done.
       const spinnerBlocks = loading && !busy && now - start < spinnerGraceMs;
-      if (now - quietSince >= quietMs && !spinnerBlocks && !busy && (changed || !untilChanged)) {
+      if (now - quietSince >= quietMs && !spinnerBlocks && !busy && !waitingForServer && (changed || !untilChanged)) {
+        return { changed, settled: !calls.running, loading: loading || calls.running, waitedMs: now - start };
+      }
+      if (idleGiveUpMs !== undefined && !changed && !loading && !waitingForServer && now - start >= idleGiveUpMs) {
         return { changed, settled: true, loading, waitedMs: now - start };
       }
-      if (idleGiveUpMs !== undefined && !changed && !loading && now - start >= idleGiveUpMs) {
-        return { changed, settled: true, loading, waitedMs: now - start };
-      }
-      if (now - start >= (busy ? Math.max(maxMs, busyMaxMs) : maxMs)) return { changed, settled: false, loading, waitedMs: now - start };
+      // A reply near the limit still gets time to be drawn.
+      const limit = Math.max(maxMs, busy ? busyMaxMs : 0, waitingForServer ? callsMaxMs : 0, repliedAt !== undefined ? Math.min(repliedAt - start, callsMaxMs) + REDRAW_MS : 0);
+      if (now - start >= limit) return { changed, settled: false, loading: loading || calls.running, waitedMs: now - start };
     }
   }
 
@@ -242,13 +278,14 @@ export class ScreenContextController {
       return { ok: false, error: `No element "${action.elementId}" on screen. Available: ${ids.length ? ids.join(', ') : 'none'}.` };
     }
     await measureEntries([entry]); // gives press events a realistic location
+    const callsSince = network.acting();
     const result = await performAction(entry, action);
     this.emit({ type: 'action', action, result });
     await nextFrame();
     // Wait for what the action set off (navigation, a request, a spinner) instead of a fixed delay,
     // so the next step sees the result rather than a half-loaded screen.
-    await this.waitForSettle({ quietMs: opts.settleMs ?? 350, maxMs: opts.maxSettleMs ?? 3000, busyMaxMs: opts.busyMaxMs });
-    return result;
+    const { settled, loading } = await this.waitForSettle({ quietMs: opts.settleMs ?? 350, maxMs: opts.maxSettleMs ?? 3000, busyMaxMs: opts.busyMaxMs, callsSince, callsMaxMs: opts.callsMaxMs, callStartMs: action.type === 'type' ? TYPING_CALL_MS : 0 });
+    return { ...result, ...(loading && !settled && { stillLoading: true }) };
   }
 
   /** Runs an LLM tool call end to end and returns a ready-to-send tool result. */
@@ -276,7 +313,8 @@ export class ScreenContextController {
     const result = await this.execute(action, opts);
     const screen = await this.describe(opts);
     const head = result.ok ? `OK: ${action.type} on ${action.elementId}.${result.error ? ` Note: ${result.error}` : ''}` : `Failed: ${result.error}`;
-    return { isError: !result.ok, content: `${head}\n\nScreen now:\n${screen}` };
+    const wait = result.stillLoading ? `\n(Still loading: the app is waiting for its server, so what this led to is not on the screen yet. Call ${WAIT_TOOL} before saying what is or isn't there.)` : '';
+    return { isError: !result.ok, content: `${head}${wait}\n\nScreen now:\n${screen}` };
   }
 }
 

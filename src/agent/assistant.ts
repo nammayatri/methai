@@ -139,6 +139,13 @@ export function screenChangeNote(lastSeen: string, now: string): string {
   );
 }
 
+/** How long after an action the screen is still watched for something that came late. */
+const LATE_CHANGE_MS = 5000;
+
+/** Goes with the new screen when it changed after the result of the agent's action was sent. */
+const LATE_CHANGE_NOTE =
+  '(The screen changed after your last action: what it led to has now loaded. Go by this screen, not the earlier one. Do not mention this note.)';
+
 /** Most taps told to the model in one note (the latest ones). */
 const MAX_TAPS = 5;
 
@@ -766,6 +773,24 @@ export class VoiceAssistant {
       this.trace({ type: 'context', text });
     };
 
+    // What an action led to can come after its result was sent (a slow reply, a push): show the model
+    // the new screen once, without asking for a reply, so it doesn't go on with the old one.
+    let lateWatch = 0;
+    const watchLateChange = async () => {
+      const watch = ++lateWatch;
+      if (!controls.context) return;
+      const { changed } = await this.controller.waitForSettle({ untilChanged: true, maxMs: LATE_CHANGE_MS }).catch(() => ({ changed: false }));
+      const stale = () => signal.aborted || watch !== lateWatch || toolsRunning > 0 || this.away;
+      if (!changed || stale()) return;
+      const now = await this.controller.describe();
+      if (stale() || now === lastScreen) return;
+      lastScreen = now;
+      controls.screen?.(now);
+      const text = `${LATE_CHANGE_NOTE}\nScreen now:\n${now}`;
+      controls.context?.(text);
+      this.trace({ type: 'context', text });
+    };
+
     // The user's own taps: once the screen has settled, tell the model what they tapped and show it
     // the screen they got to, without asking for a reply.
     const taps: string[] = [];
@@ -837,6 +862,7 @@ export class VoiceAssistant {
           } finally {
             toolsRunning--;
             lastScreen = await this.controller.describe().catch(() => lastScreen);
+            if (toolsRunning === 0 && !signal.aborted) void watchLateChange();
           }
         },
         handle: c => {

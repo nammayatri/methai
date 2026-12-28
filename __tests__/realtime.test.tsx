@@ -423,3 +423,60 @@ describe('the mic during the greeting', () => {
     expect(calls.at(-1)).toBe('off');
   });
 });
+
+/** Answers a press at once, and shows what it led to only later (a push from the server, not a call). */
+function SlowChat() {
+  const [lines, setLines] = useState<string[]>([]);
+  const add = (l: string) => setLines(all => [...all, l]);
+  return (
+    <View>
+      {lines.map(l => (
+        <Text key={l}>{l}</Text>
+      ))}
+      <Button
+        title="No"
+        onPress={() => {
+          add('You said No');
+          setTimeout(() => add('Type your question'), 1500);
+        }}
+      />
+    </View>
+  );
+}
+
+test('what an action led to comes after its result: the model gets the new screen, without being asked to speak', async () => {
+  const { audio } = fakeAudio();
+  const realtime = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw' }), audio, WebSocketImpl: FakeWS });
+  let r!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    r = TestRenderer.create(
+      <ScreenContextProvider assistant={{ greeting: 'Hi', realtime }}>
+        <SlowChat />
+      </ScreenContextProvider>,
+    );
+  });
+  const assistant = (r.root.findByType(ScreenContextProvider).instance as ScreenContextProvider).assistant!;
+  let run!: Promise<void>;
+  await act(async () => {
+    run = assistant.start();
+  });
+  await tick();
+  const ws = FakeWS.last;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
+  ws.server({ type: 'response.done', response: { status: 'completed', output: [{ type: 'function_call', call_id: 'c1', name: 'press_element', arguments: '{"element_id":"btn_no"}' }] } });
+  await new Promise(res => setTimeout(res, 3000));
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const items = ws.sent.filter(e => e.type === 'conversation.item.create').map(e => e.item);
+  expect(items[0].output).not.toContain('Type your question');
+  const notes = items.filter(i => i.role === 'system').map(i => i.content[0].text);
+  expect(notes).toHaveLength(1);
+  expect(notes[0]).toContain('Type your question');
+  expect(ws.sent.filter(e => e.type === 'response.create' && !e.response)).toHaveLength(1); // only the one after the press
+
+  await act(async () => {
+    assistant.cancel();
+    await run;
+  });
+  await act(async () => r.unmount());
+});
