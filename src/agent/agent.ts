@@ -106,6 +106,9 @@ async function drive(
         opts.onToolCall?.(call, result);
         results.push(result);
       }
+      // The results (with the current screen) go back to the model now: re-baseline positional
+      // element ids to this screen for its next turn.
+      controller.rememberCurrentScreen();
       turn = await model.continue(results, signal);
     }
     return turn.toolCalls.length === 0 ? turn.text ?? '' : "I had to stop before finishing; it's taking too many steps.";

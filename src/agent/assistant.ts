@@ -836,7 +836,7 @@ export class VoiceAssistant {
             return await session.runTool(name, input);
           } finally {
             toolsRunning--;
-            lastScreen = await this.controller.describe().catch(() => lastScreen);
+            lastScreen = await this.controller.describeResult().catch(() => lastScreen);
           }
         },
         handle: c => {
