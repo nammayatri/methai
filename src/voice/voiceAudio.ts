@@ -30,6 +30,8 @@ const TURN_SILENCE_MS = 500;
  */
 const TURN_LOUDNESS = 0.55;
 const SOFT_VOICE_WAIT = 2;
+/** Quiet for this many 100 ms chunks is a pause; the gaps between words are shorter. */
+const PAUSE_CHUNKS = 2;
 /** What the agent hears from before the user counted as talking, so their first word isn't cut. */
 const LEAD_IN_MS = 500;
 
@@ -88,6 +90,10 @@ export interface VoiceAudio {
   flush(): void;
   /** The agent's voice is playing (or just stopped, while the room still echoes it). */
   speaking(): boolean;
+  /** The user is in the middle of a turn (`turnEnd` only). */
+  inTurn(): boolean;
+  /** …and talking right now, not in a pause (`turnEnd` only). */
+  talking(): boolean;
   drained(): Promise<void>;
   /** Stops the mic; lets queued audio finish unless `abrupt`. */
   close(abrupt: boolean): Promise<void>;
@@ -156,6 +162,8 @@ export function voiceAudio(audio: PcmAudioIO, opts: VoiceAudioOptions): VoiceAud
 
   return {
     speaking,
+    inTurn: () => !!opts.turnEnd && inTurn,
+    talking: () => !!opts.turnEnd && inTurn && quietChunks < PAUSE_CHUNKS,
 
     async startMic(sendChunk) {
       if (capturing) return;
