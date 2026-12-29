@@ -95,4 +95,6 @@ export interface ActionResult {
   error?: string;
   /** Return value of a custom action's handler, if any. */
   result?: unknown;
+  /** The app was still waiting for its server when the wait after the action ran out. */
+  stillLoading?: boolean;
 }
