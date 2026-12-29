@@ -44,11 +44,9 @@ pub struct RateLimitOptions {
 /// Rate limits (see rate_limit/).
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Where the per-rider counts live, shared by all pods; unset = in memory (local runs).
-    pub redis_url: Option<String>,
+    pub redis_url: String,
     pub redis_cluster: bool,
-    /// Per rider (or driver), all routes together.
-    pub api: RateLimitOptions,
+    pub sessions: RateLimitOptions,
 }
 
 /// A database URL; it carries a password, so it never goes into a log line.
@@ -198,9 +196,9 @@ impl Config {
             auth,
             auth_cache: Duration::from_secs(var("AUTH_CACHE_SECS", "300").parse()?),
             limits: Limits {
-                redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
+                redis_url: var("REDIS_URL", "redis://127.0.0.1:6379"),
                 redis_cluster: var("REDIS_CLUSTER", "false") == "true",
-                api: rate_limit("API", "120", "60")?,
+                sessions: rate_limit("SESSION", "20", "7200")?,
             },
             realtime: Realtime {
                 models: var("REALTIME_MODELS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),

@@ -25,6 +25,7 @@ use crate::{
     events::{SessionStats, Who},
     middleware::auth::Rider,
     providers::realtime::{self, Upstream},
+    rate_limit::too_many,
 };
 
 use super::{
@@ -46,6 +47,12 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     let Some(model) = rt.models.first().cloned() else {
         return error_json(StatusCode::SERVICE_UNAVAILABLE, "Realtime is off (REALTIME_MODELS is empty)").into_response();
     };
+    if let Some(sessions) = &s.limits.sessions
+        && let Err(secs) = sessions.check(&rider.id).await
+    {
+        log(&format!("realtime {model} session limit reached, free in {secs}s  rider={}", rider.id));
+        return too_many(secs);
+    }
     let Some(user_slot) = s.limits.realtime_per_user.open(&rider.id) else {
         return error_json(StatusCode::TOO_MANY_REQUESTS, "A voice session is already open").into_response();
     };
@@ -61,6 +68,9 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
             return f.into_response();
         }
     };
+    if let Some(sessions) = &s.limits.sessions {
+        sessions.count(&rider.id).await;
+    }
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
@@ -238,13 +248,17 @@ mod tests {
     }
 
     async fn service(grid_url: String) -> String {
+        service_with_limit(grid_url, String::new(), 0).await
+    }
+
+    async fn service_with_limit(grid_url: String, redis_url: String, sessions: u32) -> String {
         let cfg = Config {
             port: 0,
             grid_key: Some("test-key".into()),
             grid_base_url: grid_url,
             auth: AuthMode::Off,
             auth_cache: std::time::Duration::from_secs(1),
-            limits: Limits { redis_url: None, redis_cluster: false, api: RateLimitOptions { limit: 0, limit_reset_time_in_sec: 60 } },
+            limits: Limits { redis_url, redis_cluster: false, sessions: RateLimitOptions { limit: sessions, limit_reset_time_in_sec: 3 } },
             realtime: Realtime {
                 models: vec!["model-a".into()],
                 max_per_user: 1,
@@ -288,6 +302,35 @@ mod tests {
 
         app.close(None).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), grid_closed).await.expect("Grid socket closed").unwrap();
+    }
+
+    /// Against a local Redis (REDIS_TEST_URL); skipped without.
+    #[tokio::test]
+    async fn refuses_past_the_session_limit_and_a_failed_connect_costs_nothing() {
+        let Ok(redis) = std::env::var("REDIS_TEST_URL") else { return };
+        let open = async |url: &str| connect_async(url.into_client_request().unwrap()).await;
+        let status = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
+            Err(tokio_tungstenite::tungstenite::Error::Http(res)) => res.status().as_u16(),
+            Ok(_) => 101,
+            Err(e) => panic!("{e}"),
+        };
+        // Grid down: never the limit's 429, however often.
+        let down = service_with_limit("http://127.0.0.1:1".into(), redis.clone(), 1).await;
+        for _ in 0..3 {
+            assert!(status(open(&down).await) >= 500);
+        }
+        // The limit here is 1: the next session is refused after the first has closed.
+        let (grid, grid_closed) = fake_grid().await;
+        let url = service_with_limit(grid, redis, 1).await;
+        let (mut app, _) = open(&url).await.unwrap();
+        app.close(None).await.unwrap();
+        grid_closed.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let Err(tokio_tungstenite::tungstenite::Error::Http(res)) = open(&url).await else {
+            panic!("let in past the limit");
+        };
+        assert_eq!(res.status(), 429);
+        assert!((1..=3).contains(&res.headers()["retry-after"].to_str().unwrap().parse::<u64>().unwrap()));
     }
 
     #[tokio::test]

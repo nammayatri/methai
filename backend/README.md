@@ -3,8 +3,8 @@
 Lives in `methai/backend`; the library is at the repo root.
 
 Backend for the rider and driver apps' voice assistant, in Rust (axum + tokio). The apps send each
-agent step here instead of to the model: the service checks the app login, applies a per-user rate
-limit, adds the Grid key and relays the request, so **the key never ships in an app**.
+agent step here instead of to the model: the service checks the app login, limits voice sessions
+per user, adds the Grid key and relays the request, so **the key never ships in an app**.
 
 The phone listens and speaks (its own speech recognition and voice); only the thinking goes through
 here.
@@ -13,7 +13,7 @@ here.
 |---|---|
 | `GET /health` | `ok` (no login needed) |
 | `GET /models` | the realtime models allowed (`REALTIME_MODELS`), and whether the Grid key is set |
-| `GET /realtime` (WebSocket) | one speech-to-speech session, `?model=<model>`: frames relayed both ways to Grid's `/realtime` (OpenAI Realtime, beta events) with our key. Login and per-user limits as for `/chat`, checked once when the socket opens |
+| `GET /realtime` (WebSocket) | one speech-to-speech session, `?model=<model>`: frames relayed both ways to Grid's `/realtime` (OpenAI Realtime, beta events) with our key. Login as for `/chat`, and the session limits, checked once when the socket opens |
 | `POST /chat` | one agent step: an OpenAI chat-completions body (`model`, `messages` with the screen, `tools`) in, the model's answer (a reply or `tool_calls`) out, unchanged |
 
 ## Models
@@ -54,11 +54,10 @@ crates/voice_assistant_service/
     providers/
       llm/                 chat models: mod.rs (one step, log summary), grid.rs (adds the key)
       realtime/            speech-to-speech: mod.rs, grid.rs (opens Grid's /realtime with the key)
-    rate_limit/          per-user limit (set to 0 to turn off)
-      window.rs            Namma Yatri's sliding window per user (mobility-core SlidingWindowLimiter)
-      store.rs             Redis / Redis Cluster: one Lua script checks and counts atomically
+    rate_limit/          per-user limits
+      sessions.rs          voice sessions per user, one count each in Redis
+      store.rs             Redis / Redis Cluster: the scripts behind that count
       open.rs              open realtime sockets per user
-      middleware.rs        the axum layer; 429 HITS_LIMIT_EXCEED with Retry-After
 analytics/             Kafka topics and the ClickHouse tables (with their Kafka queue tables) for session events
 bench/                 model benchmark through the service (run.py)
 postman/               Postman collection and the script that builds it
@@ -82,8 +81,8 @@ Settings are read from `.env` (variables already set in the shell win):
 | `RIDER_AUTH_URL` / `RIDER_AUTH_API_KEY` | – (required for `backend`) | the rider backend's `/internal/auth` and its internal api-key (key also from `~/.config/voice-assistant/rider-auth-key`) |
 | `DRIVER_AUTH_URL` / `DRIVER_AUTH_API_KEY` | – (driver app off) | the same for the driver backend (`~/.config/voice-assistant/driver-auth-key`) |
 | `AUTH_CACHE_SECS` | `300` | how long a token check is remembered |
-| `REDIS_URL` / `REDIS_CLUSTER` | – / `false` | where rate-limit counts live (shared by all pods); unset = in memory |
-| `API_RATE_LIMIT` / `_WINDOW_SECS` | `120` / `60` | requests per user per window |
+| `REDIS_URL` / `REDIS_CLUSTER` | `redis://127.0.0.1:6379` / `false` | where voice sessions are counted, shared by all pods: a single Redis, or a cluster with `true` |
+| `SESSION_RATE_LIMIT` / `_WINDOW_SECS` | `20` / `7200` | voice sessions per user per window; `0` = off |
 | `GRID_BASE_URL` | Grid's `/v1` | needs the Juspay network |
 | `GRID_API_KEY` | else `~/.config/grid/key` | without it `/chat` answers 500 "No Grid key" |
 | `REALTIME_MODELS` | – (realtime off) | realtime models (comma-separated); `/realtime` uses the first |
@@ -121,18 +120,18 @@ is never logged. Use the backends' `voiceAssistantServiceKey` (each backend acce
 
 ## Rate limits (`src/rate_limit/`)
 
-Same as the Namma Yatri backend (`mobility-core` `Kernel.Utils.SlidingWindowLimiter`): a sliding
-window per user with `{limit, limitResetTimeInSec}`, counts in Redis under
-`BAP:VoiceAssistant:api:{<userId>}:hitsCount:<window>` (expire after 2 windows), and over the limit a
-429 with `{"errorCode":"HITS_LIMIT_EXCEED","errorMessage":"Hits limit reached. Try again in N sec."}`
-and `Retry-After`. Unlike theirs, the check and the count are one Lua script, so simultaneous
-requests can't both slip through.
+Over a limit the answer is Namma Yatri's 429, `{"errorCode":"HITS_LIMIT_EXCEED","errorMessage":"Hits limit
+reached. Try again in N sec."}`, with `Retry-After`.
 
-- Redis down or erroring: requests go through (logged); a broken limiter never locks users out.
-  Unreachable at start: counts stay in memory on each pod.
-- Our own small Redis is the plan; the rider-app Redis also works (`REDIS_CLUSTER=true` if it is a cluster).
+- **Voice sessions per user** (`SESSION_RATE_LIMIT` in `SESSION_RATE_LIMIT_WINDOW_SECS`): one key per user in
+  Redis, `BAP:VoiceAssistant:sessions:{<userId>}`, holding how many sessions they started. It expires that long
+  after the first one; later ones don't extend it. All pods share it. Only sessions that reached the model count.
+- Redis (or Valkey) is a single one unless `REDIS_CLUSTER=true`.
+- Redis down or slow (over 500 ms), or `REDIS_CLUSTER` set wrong: sessions go through uncounted (logged, also
+  at start); a broken limiter never locks users out. Each new session tries Redis again.
 - With `AUTH_MODE=off` every request is the same user (`local`).
-- Test against a local Redis: `REDIS_TEST_URL=redis://127.0.0.1:6379 cargo test`.
+- Test against a local Redis, a local cluster or both: `REDIS_TEST_URL=redis://127.0.0.1:6379
+  REDIS_CLUSTER_TEST_URL=redis://127.0.0.1:<port> cargo test`.
 
 ## Logs
 

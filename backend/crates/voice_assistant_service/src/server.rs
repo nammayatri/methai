@@ -16,7 +16,7 @@ use crate::{
     events::Publisher,
     middleware::auth::{self, Auth},
     prompts::Prompts,
-    rate_limit::{self, RateLimits},
+    rate_limit::RateLimits,
 };
 
 pub async fn router(cfg: Arc<Config>, http: reqwest::Client) -> Router {
@@ -27,11 +27,9 @@ pub async fn router(cfg: Arc<Config>, http: reqwest::Client) -> Router {
     let state = AppState { ctx: Ctx { cfg, http }, auth, limits, prompts, events };
 
     Router::new()
-        .route("/chat", post(api::chat::chat))
-        .route("/models", get(api::models::models))
+        // .route("/chat", post(api::chat::chat))
+        // .route("/models", get(api::models::models))
         .route("/realtime", get(api::realtime::realtime))
-        // Outer layers run first: the login check, then the per-rider limit for all routes.
-        .route_layer(from_fn_with_state(state.clone(), rate_limit::middleware::all))
         .route_layer(from_fn_with_state(state.clone(), auth::require_rider))
         .route("/health", get(api::health::health))
         // A step carries the screen and the conversation so far: well under 1 MB.
