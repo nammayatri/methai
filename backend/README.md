@@ -95,6 +95,7 @@ Settings are read from `.env` (variables already set in the shell win):
 | `REALTIME_SPEECH_LEVEL` | 0.15 | manual turns: mic loudness (0–1, as the apps measure it) that counts as talking |
 | `REALTIME_SPEECH_START_MS` | 300 | manual turns: loud this long in a row and the user is talking (the app is told: `speech_started`) |
 | `REALTIME_SPEECH_END_MS` | 800 | manual turns: then quiet this long and their turn is over (`speech_stopped`, then the reply) |
+| `REALTIME_MODEL_TURNS` | `false` | `true`: the model decides when the user's turn is over, with its own default turn detection; the app's settings and its own end of turn are not passed on |
 | `REALTIME_MAX_PER_USER` | `1` | open sessions per user (429 above) |
 | `REALTIME_MAX_OPEN` | `4` | open sessions on this pod (503 above): each holds one of the Grid key's parallel slots |
 | `REALTIME_MAX_SESSION_SECS` / `REALTIME_IDLE_SECS` | `600` / `60` | a session is closed after this long, or this long without a frame from the app |

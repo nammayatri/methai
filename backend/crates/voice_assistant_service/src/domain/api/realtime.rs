@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     instructions::{ContextFrom, SessionInstructions},
-    turns::ManualTurns,
+    turns::{ManualTurns, leave_to_model},
 };
 
 /// Why a session ended (the log line, and the close reason the app gets).
@@ -63,6 +63,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     };
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
+    let model_turns = rt.model_turns && turns.is_none();
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
     let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at).with_past_locations(model.starts_with("juspay"));
     let events = s.events.clone();
@@ -73,7 +74,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         if transcripts {
             stats.record_conversation();
         }
-        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
+        let (end, context) = relay(socket, upstream, idle, max_session, turns, model_turns, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!(
             "realtime {model} {:.0}s {end:?}  rider={} context={context:?} session={} model_session={} past_locations={}",
@@ -90,7 +91,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
 
 /// Passes frames both ways until one side closes, the app is quiet for `idle`, or `max_session`
 /// passes; then closes both. With `turns` (a manual-turn model), the end of each user turn is found
-/// here and sent to the model.
+/// here and sent to the model; with `model_turns`, the model finds it and the app's is dropped.
 #[allow(clippy::too_many_arguments)]
 async fn relay(
     app: WebSocket,
@@ -98,6 +99,7 @@ async fn relay(
     idle: Duration,
     max_session: Duration,
     mut turns: Option<ManualTurns>,
+    model_turns: bool,
     instructions: &SessionInstructions,
     stats: &mut SessionStats,
 ) -> (End, ContextFrom) {
@@ -129,6 +131,10 @@ async fn relay(
                                 (then, tell_app) = (sent.to_model, sent.to_app);
                                 ModelMsg::Text(sent.forward.into())
                             }
+                            None if model_turns => match leave_to_model(text) {
+                                Some(text) => ModelMsg::Text(text.into()),
+                                None => { last_from_app = Instant::now(); continue; }
+                            },
                             None => ModelMsg::Text(text.into()),
                         }
                     }
@@ -238,6 +244,10 @@ mod tests {
     }
 
     async fn service(grid_url: String) -> String {
+        service_with(grid_url, false).await
+    }
+
+    async fn service_with(grid_url: String, model_turns: bool) -> String {
         let cfg = Config {
             port: 0,
             grid_key: Some("test-key".into()),
@@ -253,6 +263,7 @@ mod tests {
                 idle: std::time::Duration::from_secs(30),
                 manual_turns: vec![],
                 turns: Default::default(),
+                model_turns,
                 instructions_at: Default::default(),
                 instructions: String::new(),
             },
@@ -288,6 +299,19 @@ mod tests {
 
         app.close(None).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), grid_closed).await.expect("Grid socket closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_apps_end_of_turn_reaches_the_model_only_without_model_turns() {
+        const COMMIT: &str = r#"{"type":"input_audio_buffer.commit"}"#;
+        for (model_turns, first) in [(false, COMMIT), (true, "hello")] {
+            let (grid, _closed) = fake_grid().await;
+            let url = service_with(grid, model_turns).await;
+            let (mut app, _) = connect_async(format!("{url}?model=model-a").into_client_request().unwrap()).await.unwrap();
+            app.send(Message::Text(COMMIT.into())).await.unwrap();
+            app.send(Message::Text("hello".into())).await.unwrap();
+            assert_eq!(app.next().await.unwrap().unwrap(), Message::Text(format!("echo {first}").into()));
+        }
     }
 
     #[tokio::test]

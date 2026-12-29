@@ -88,6 +88,8 @@ pub struct Realtime {
     pub manual_turns: Vec<String>,
     /// How the service hears those turns.
     pub turns: TurnSettings,
+    /// The model decides when the user's turn is over, with its own defaults (api::turns).
+    pub model_turns: bool,
     /// Added to the end of the app's instructions in every session (e.g. how briefly to speak), when
     /// the database has no active prompt for the user's city (or isn't set up).
     pub instructions: String,
@@ -216,6 +218,7 @@ impl Config {
                     start_ms: var("REALTIME_SPEECH_START_MS", "300").parse()?,
                     end_ms: var("REALTIME_SPEECH_END_MS", "800").parse()?,
                 },
+                model_turns: var("REALTIME_MODEL_TURNS", "false") == "true",
             },
             prompts: PromptDb {
                 rider_url: secret("RIDER_DATABASE_URL", "voice-assistant/rider-database-url").map(DbUrl),

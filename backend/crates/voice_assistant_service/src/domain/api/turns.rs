@@ -21,6 +21,30 @@ const SPEECH_STARTED: &str = r#"{"type":"input_audio_buffer.speech_started"}"#;
 /// …and stopped.
 const SPEECH_STOPPED: &str = r#"{"type":"input_audio_buffer.speech_stopped"}"#;
 
+/// REALTIME_MODEL_TURNS: the model decides when the user's turn is over, with its own settings. The
+/// app's turn detection is taken out of its session.update, and its own "the user is done" is dropped
+/// (None). Everything else passes unchanged.
+pub fn leave_to_model(text: String) -> Option<String> {
+    // Most frames are audio: don't parse those.
+    if !text.contains("turn_detection") && !text.contains("input_audio_buffer.commit") {
+        return Some(text);
+    }
+    let Ok(mut event) = serde_json::from_str::<Value>(&text) else { return Some(text) };
+    match event.get("type").and_then(Value::as_str) {
+        Some("input_audio_buffer.commit") => None,
+        Some("session.update") => {
+            if let Some(session) = event.get_mut("session").and_then(Value::as_object_mut) {
+                session.remove("turn_detection");
+                if let Some(input) = session.get_mut("audio").and_then(|a| a.get_mut("input")).and_then(Value::as_object_mut) {
+                    input.remove("turn_detection");
+                }
+            }
+            Some(event.to_string())
+        }
+        _ => Some(text),
+    }
+}
+
 /// What to do with one of the app's text frames.
 #[derive(Debug, PartialEq)]
 pub struct AppFrame {
@@ -165,6 +189,31 @@ fn level(pcm: &[u8]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_uses_its_own_turn_detection() {
+        for sent in [
+            r#"{"type":"session.update","session":{"instructions":"hi","turn_detection":{"type":"server_vad","silence_duration_ms":1500}}}"#,
+            r#"{"type":"session.update","session":{"instructions":"hi","audio":{"input":{"turn_detection":{"type":"semantic_vad"}}}}}"#,
+        ] {
+            let got = leave_to_model(sent.into()).unwrap();
+            assert!(!got.contains("turn_detection"), "{got}");
+            assert_eq!(serde_json::from_str::<Value>(&got).unwrap()["session"]["instructions"], "hi");
+        }
+    }
+
+    #[test]
+    fn the_apps_end_of_turn_is_dropped_and_the_rest_passes() {
+        assert_eq!(leave_to_model(r#"{"type":"input_audio_buffer.commit"}"#.into()), None);
+        for text in [
+            append(0.1),
+            r#"{"type":"response.create"}"#.into(),
+            "not json, input_audio_buffer.commit".into(),
+            r#"{"type":"conversation.item.create","item":{"text":"turn_detection input_audio_buffer.commit"}}"#.into(),
+        ] {
+            assert_eq!(leave_to_model(text.clone()), Some(text));
+        }
+    }
 
     /// 100 ms of audio at a constant amplitude, as the app sends it.
     fn append(amplitude: f32) -> String {
