@@ -261,6 +261,11 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           clearTimeout(replyTimer);
           toolQueue = toolQueue.then(async () => {
             for (const call of batch) {
+              // Cancelled (stop tap, backgrounded, socket closed) while queued: never act.
+              if (settled || signal.aborted) {
+                calls--;
+                continue;
+              }
               let result: ToolCallResult;
               if (protocol.endTool && call.name === protocol.endTool) {
                 endRequested = true;
@@ -281,7 +286,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               calls--;
               send(...protocol.toolResult(call, result));
             }
-            if (protocol.afterToolResults) send(...protocol.afterToolResults());
+            if (!settled && !signal.aborted && protocol.afterToolResults) send(...protocol.afterToolResults());
           });
         };
 

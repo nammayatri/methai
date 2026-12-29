@@ -21,9 +21,10 @@ pub async fn step(ctx: &Ctx, body: &Value) -> Result<Step> {
 }
 
 /// "name(args), …" for the tool calls in an answer, else its text: what the log line shows.
+/// Bounded and single-line: arguments/content are user-influenced text going to retained logs.
 pub fn summary(answer: &Value) -> String {
     let msg = &answer["choices"][0]["message"];
-    match msg["tool_calls"].as_array() {
+    let out = match msg["tool_calls"].as_array() {
         Some(calls) if !calls.is_empty() => calls
             .iter()
             .map(|c| format!("{}({})", c["function"]["name"].as_str().unwrap_or("?"), c["function"]["arguments"].as_str().unwrap_or("")))
@@ -33,7 +34,8 @@ pub fn summary(answer: &Value) -> String {
             Some(content) => content.to_string(),
             None => answer.to_string().chars().take(200).collect(),
         },
-    }
+    };
+    out.chars().take(300).collect::<String>().replace('\n', " ")
 }
 
 async fn forward(ctx: &Ctx, what: &str, url: &str, key: &str, body: &Value) -> Result<Step> {
@@ -62,6 +64,19 @@ mod tests {
     fn summarises_a_reply() {
         assert_eq!(summary(&json!({ "choices": [{ "message": { "content": "Done" } }] })), "\"Done\"");
         assert_eq!(summary(&json!({ "choices": [{ "message": { "tool_calls": [], "content": "Hi" } }] })), "\"Hi\"");
+    }
+
+    #[test]
+    fn summary_is_bounded_and_single_line_for_logs() {
+        let big = "x".repeat(5000);
+        let with_args = json!({ "choices": [{ "message": { "tool_calls": [
+            { "function": { "name": "type_text", "arguments": big } },
+        ] } }] });
+        assert!(summary(&with_args).len() <= 300);
+        let with_content = json!({ "choices": [{ "message": { "content": "line1\nline2\n".repeat(200) } }] });
+        let logged = summary(&with_content);
+        assert!(logged.len() <= 300);
+        assert!(!logged.contains('\n'));
     }
 
     #[test]

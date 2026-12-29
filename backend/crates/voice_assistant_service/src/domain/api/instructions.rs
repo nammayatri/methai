@@ -32,20 +32,29 @@ pub enum ContextFrom {
     Default,
 }
 
+/// Numeric-part comparison ("3.6" == "3.6.0" == "3.6.0.1" > "3.6"): a proper total order,
+/// unlike asking version_at_least both ways, which rates equal versions Greater each way.
+fn cmp_version_str(a: &str, b: &str) -> Ordering {
+    let parts = |v: &str| v.trim().split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (x, y) = (parts(a), parts(b));
+    for i in 0..x.len().max(y.len()) {
+        match x.get(i).unwrap_or(&0).cmp(y.get(i).unwrap_or(&0)) {
+            Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    Ordering::Equal
+}
+
 fn by_min_version(a: &Prompt, b: &Prompt) -> Ordering {
-    match (a.min_app_version.as_deref(), b.min_app_version.as_deref()) {
+    let by_min = match (a.min_app_version.as_deref(), b.min_app_version.as_deref()) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
-        (Some(x), Some(y)) if x == y => Ordering::Equal,
-        (Some(x), Some(y)) => {
-            if version_at_least(Some(x), y) {
-                Ordering::Greater
-            } else {
-                Ordering::Less
-            }
-        }
-    }
+        (Some(x), Some(y)) => cmp_version_str(x, y),
+    };
+    // Equal minimums (incl. "3.6" vs "3.6.0"): the later-published row wins.
+    by_min.then_with(|| a.version.cmp(&b.version))
 }
 
 pub fn pick<'a>(rows: &'a [Prompt], app_version: Option<&str>) -> Option<&'a Prompt> {
@@ -65,7 +74,10 @@ impl SessionInstructions {
     }
 
     pub fn instructions(&self, app: &str) -> (String, ContextFrom) {
-        let marked = Marked::parse(app);
+        self.instructions_for(&Marked::parse(app))
+    }
+
+    fn instructions_for(&self, marked: &Marked) -> (String, ContextFrom) {
         let row = pick(&self.rows, marked.app_version());
         let newer = row.and_then(|p| p.app_context.as_deref());
         let rules = row.and_then(|p| p.instructions.as_deref()).unwrap_or(&self.fallback_rules);
@@ -87,8 +99,9 @@ impl SessionInstructions {
                 past_locations::add(session, app);
             }
             places = past_locations::sent(session);
-            app_version = Marked::parse(app).app_version().map(str::to_string);
-            let (text, f) = self.instructions(app);
+            let marked = Marked::parse(app);
+            app_version = marked.app_version().map(str::to_string);
+            let (text, f) = self.instructions_for(&marked);
             from = f;
             text
         })?;
@@ -107,7 +120,7 @@ mod tests {
     }
 
     fn row(for_city: bool, context: Option<&str>, min: Option<&str>, rules: Option<&str>) -> Prompt {
-        Prompt { for_city, instructions: rules.map(str::to_string), app_context: context.map(str::to_string), min_app_version: min.map(str::to_string) }
+        Prompt { for_city, instructions: rules.map(str::to_string), app_context: context.map(str::to_string), min_app_version: min.map(str::to_string), version: 0 }
     }
 
     fn session(rows: Vec<Prompt>) -> SessionInstructions {
@@ -164,6 +177,23 @@ mod tests {
     fn older_apps_without_marks_are_unchanged_but_for_our_rules() {
         let (text, from) = session(vec![row(true, Some("Newer."), None, None)]).instructions("Old app text.");
         assert_eq!((text.as_str(), from), ("Old app text.\n\nService rules.", ContextFrom::Unmarked));
+    }
+
+    #[test]
+    fn equal_min_versions_pick_the_newest_row() {
+        // "3.6" and "3.6.0" are the same minimum; the later-published row (higher
+        // version) wins the tie regardless of list order.
+        let mk = |context: &str, min: &str, version: i64| Prompt {
+            for_city: false,
+            instructions: None,
+            app_context: Some(context.to_string()),
+            min_app_version: Some(min.to_string()),
+            version,
+        };
+        let rows = vec![mk("NEW context", "3.6.0", 10), mk("OLD context", "3.6", 9)];
+        assert_eq!(pick(&rows, Some("3.7.0")).and_then(|p| p.app_context.as_deref()), Some("NEW context"));
+        let rows_rev: Vec<Prompt> = rows.into_iter().rev().collect();
+        assert_eq!(pick(&rows_rev, Some("3.7.0")).and_then(|p| p.app_context.as_deref()), Some("NEW context"));
     }
 
     #[test]

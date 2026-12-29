@@ -13,6 +13,8 @@ pub struct Prompt {
     pub instructions: Option<String>,
     pub app_context: Option<String>,
     pub min_app_version: Option<String>,
+    /// The row's own version: breaks ties between equal min_app_versions newest-first.
+    pub version: i64,
 }
 
 impl Prompt {
@@ -23,16 +25,23 @@ impl Prompt {
             instructions: clean(self.instructions),
             app_context: clean(self.app_context),
             min_app_version: clean(self.min_app_version),
+            version: self.version,
         }
     }
 }
 
 fn query(schema: &str) -> String {
+    // 50 newest per scope, so a flood of default rows cannot starve the city's rows
+    // (or vice versa) before min_app_version fitting even sees them.
     format!(
-        "SELECT merchant_operating_city_id IS NOT NULL, instructions, app_context, min_app_version \
-         FROM {schema}.voice_assistant_prompt \
-         WHERE is_active AND (merchant_operating_city_id = $1 OR merchant_operating_city_id IS NULL) \
-         ORDER BY version DESC LIMIT 50"
+        "(SELECT merchant_operating_city_id IS NOT NULL, instructions, app_context, min_app_version, version \
+          FROM {schema}.voice_assistant_prompt \
+          WHERE is_active AND merchant_operating_city_id = $1 ORDER BY version DESC LIMIT 50) \
+         UNION ALL \
+         (SELECT merchant_operating_city_id IS NOT NULL, instructions, app_context, min_app_version, version \
+          FROM {schema}.voice_assistant_prompt \
+          WHERE is_active AND merchant_operating_city_id IS NULL ORDER BY version DESC LIMIT 50) \
+         ORDER BY version DESC"
     )
 }
 
@@ -85,12 +94,12 @@ impl Prompts {
             .cache
             .try_get_with(key, async move {
                 let sql = query(schema(app));
-                type Row = (bool, Option<String>, Option<String>, Option<String>);
+                type Row = (bool, Option<String>, Option<String>, Option<String>, i64);
                 let read = sqlx::query_as::<_, Row>(&sql).bind(Some(city).filter(|c| !c.is_empty())).fetch_all(&pool);
                 match tokio::time::timeout(Duration::from_secs(3), read).await {
                     Ok(Ok(rows)) => Ok(rows
                         .into_iter()
-                        .map(|(for_city, instructions, app_context, min_app_version)| Prompt { for_city, instructions, app_context, min_app_version }.cleaned())
+                        .map(|(for_city, instructions, app_context, min_app_version, version)| Prompt { for_city, instructions, app_context, min_app_version, version }.cleaned())
                         .collect::<Arc<[Prompt]>>()),
                     Ok(Err(e)) => Err(e.to_string()),
                     Err(_) => Err("timed out".to_string()),

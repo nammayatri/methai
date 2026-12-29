@@ -13,25 +13,39 @@ const describeRequest = (r: UserRequest) =>
 
 /** Fails a model call that takes longer than `ms`, so a stuck backend ends in an error, not silence. */
 export function withModelTimeout(model: AgentModel, ms: number): AgentModel {
-  const timed = (turn: Promise<ModelTurn>) =>
-    new Promise<ModelTurn>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Model request failed: no answer in ${ms / 1000}s`)), ms);
-      turn.then(
+  // The timeout aborts the underlying call (via a derived signal), not just the wait: a model
+  // that answers late must not mutate history the caller has already moved on from.
+  const timed = <T,>(invoke: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> => {
+    const attempt = new AbortController();
+    const onAbort = () => attempt.abort();
+    if (signal.aborted) attempt.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        attempt.abort();
+        reject(new Error(`Model request failed: no answer in ${ms / 1000}s`));
+      }, ms);
+      invoke(attempt.signal).then(
         result => {
           clearTimeout(timer);
+          signal.removeEventListener('abort', onAbort);
           resolve(result);
         },
         err => {
           clearTimeout(timer);
+          signal.removeEventListener('abort', onAbort);
           reject(err);
         },
       );
     });
+  };
   const { followUp } = model;
   return {
-    start: (request, screen, signal, instructions) => timed(model.start(request, screen, signal, instructions)),
-    continue: (results, signal) => timed(model.continue(results, signal)),
-    ...(followUp && { followUp: (reply: UserRequest, screen: string, signal: AbortSignal) => timed(followUp.call(model, reply, screen, signal)) }),
+    start: (request, screen, signal, instructions) => timed(s => model.start(request, screen, s, instructions), signal),
+    continue: (results, signal) => timed(s => model.continue(results, s), signal),
+    ...(followUp && {
+      followUp: (reply: UserRequest, screen: string, signal: AbortSignal) => timed(s => followUp.call(model, reply, screen, s), signal),
+    }),
     ...forwardInterrupted(model),
   };
 }

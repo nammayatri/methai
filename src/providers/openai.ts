@@ -115,7 +115,11 @@ export function openAIChatModel(opts: OpenAIChatModelOptions): AgentModel {
     return json;
   }
 
-  async function send(signal: AbortSignal): Promise<ModelTurn> {
+  // Bumped by every start(): a late answer from a superseded session must not push its
+  // (possibly tool-call-carrying) reply into the new session's history.
+  let generation = 0;
+
+  async function send(signal: AbortSignal, gen = generation): Promise<ModelTurn> {
     const now = Date.now();
     const ready = models.filter(m => (coolingUntil.get(m) ?? 0) <= now);
     // If every model is cooling down, try them all anyway rather than fail without asking.
@@ -136,7 +140,9 @@ export function openAIChatModel(opts: OpenAIChatModelOptions): AgentModel {
     const toolCalls: { id: string; function: { name: string; arguments: string } }[] = message.tool_calls ?? [];
     const text = typeof message.content === 'string' ? stripReasoning(message.content) : undefined;
     // History keeps the clean reply too: echoing reasoning back only bloats later calls.
-    messages.push({ role: 'assistant', content: text ?? '', ...(toolCalls.length && { tool_calls: toolCalls }) });
+    if (gen === generation) {
+      messages.push({ role: 'assistant', content: text ?? '', ...(toolCalls.length && { tool_calls: toolCalls }) });
+    }
     return {
       text,
       toolCalls: toolCalls.map(c => ({ id: c.id, name: c.function.name, input: c.function.arguments })),
@@ -145,6 +151,7 @@ export function openAIChatModel(opts: OpenAIChatModelOptions): AgentModel {
 
   return {
     start(request, screen, signal, instructions) {
+      generation++;
       messages = [
         { role: 'system', content: opts.system ?? instructions },
         userMessage(request, screen),

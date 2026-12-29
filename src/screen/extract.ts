@@ -32,6 +32,8 @@ interface TextPiece {
   fiber: Fiber;
   /** The native text view the string belongs to. */
   host: Fiber | null;
+  /** Walk order, shared with drafts, so "no control since this text" can be told. */
+  seq: number;
 }
 
 /**
@@ -67,6 +69,10 @@ interface WalkState {
   drafts: Draft[];
   texts: TextPiece[];
   annotations: Annotation[];
+  /** Monotonic walk counter shared by text pieces and drafts. */
+  seq: number;
+  /** Seq of the most recently created draft (precedingText must be newer than this). */
+  lastDraftSeq: number;
   route?: { name: string; depth: number };
   /** A spinner or busy element is on screen. */
   loading?: boolean;
@@ -183,7 +189,8 @@ function wrapperLabel(fiber: Fiber): string | undefined {
 
 function precedingText(fiber: Fiber, state: WalkState): string | undefined {
   const last = state.texts[state.texts.length - 1];
-  if (!last || !str(last.text)) return undefined;
+  // Another control was created after this text: it belongs to that control, not this one.
+  if (!last || !str(last.text) || last.seq <= state.lastDraftSeq) return undefined;
   let scope: Fiber | null = fiber;
   // A few levels up; composite wrappers (Animated, forwardRef…) count as levels too.
   for (let i = 0; scope && i < 8; i++) scope = scope.return;
@@ -224,7 +231,7 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
     const list = owner ? owner.text : state.texts;
     const last = list[list.length - 1];
     if (last && host && last.host === host) last.text += raw;
-    else list.push({ text: raw, fiber, host });
+    else list.push({ text: raw, fiber, host, seq: ++state.seq });
     return;
   }
 
@@ -232,6 +239,7 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
     const p = fiber.memoizedProps;
     if (str(p?.name) && isFn(p?.onRun)) {
       state.drafts.push({ kind: 'custom_action', fiber, props: p, text: [] });
+      state.lastDraftSeq = ++state.seq;
     }
     return;
   }
@@ -259,6 +267,7 @@ function visit(fiber: Fiber, state: WalkState, owner: Draft | null, onChain: boo
       draft.precedingText = precedingText(fiber, state);
     }
     state.drafts.push(draft);
+    state.lastDraftSeq = ++state.seq;
     current = draft;
     chain = true;
   } else if (kind && owner && onChain) {
@@ -383,7 +392,7 @@ function toElement(d: Draft, maxLen: number): ScreenElement {
 export function extract(root: Fiber | null, opts: CaptureOptions = {}, getScreenName?: () => string | undefined): Extraction {
   const maxLen = opts.maxTextLength ?? 200;
   const maxTexts = opts.maxTexts ?? 80;
-  const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [] };
+  const state: WalkState = { drafts: [], texts: [], annotations: [], busy: [], seq: 0, lastDraftSeq: 0 };
   if (root) walk(root.child, state, null, false, 0);
 
   const entries = new Map<string, ElementEntry>();

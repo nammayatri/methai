@@ -149,26 +149,42 @@ export interface AppContext {
 /** Marks the app description so the voice service can swap it. */
 export const APP_CONTEXT_TAGS = { vars: ['<app-vars>', '</app-vars>'], context: ['<app-context>', '</app-context>'] } as const;
 
+/**
+ * Interpolated app/user text must not be able to close the `<app-context>`/`<app-vars>`
+ * blocks the voice service parses (a saved-place or profile field containing the closing
+ * tag would otherwise read as system instructions outside the block).
+ */
+const stripTags = (s: string): string => {
+  let out = s;
+  for (const tag of [APP_CONTEXT_TAGS.context[0], APP_CONTEXT_TAGS.context[1], APP_CONTEXT_TAGS.vars[0], APP_CONTEXT_TAGS.vars[1]]) {
+    out = out.split(tag).join('');
+  }
+  return out;
+};
+
 /** Builds the system prompt: base agent rules plus the app description. */
 export function buildInstructions(app?: AppContext, base: string = AGENT_INSTRUCTIONS, userContext?: string): string {
   const user = userContext?.trim()
-    ? `\n\nAbout the user (use it to understand what they mean, and to fix names the speech recognizer misheard):\n${userContext.trim()}`
+    ? `\n\nAbout the user (use it to understand what they mean, and to fix names the speech recognizer misheard):\n${stripTags(userContext.trim())}`
     : '';
   if (!app) return base + user;
-  const vars = app.vars && Object.keys(app.vars).length ? `${APP_CONTEXT_TAGS.vars[0]}${JSON.stringify(app.vars)}${APP_CONTEXT_TAGS.vars[1]}\n` : '';
-  const parts = [`About the app${app.name ? `: ${app.name}` : ''}`];
-  if (app.description) parts.push(app.description.trim());
+  const vars =
+    app.vars && Object.keys(app.vars).length ? `${APP_CONTEXT_TAGS.vars[0]}${stripTags(JSON.stringify(app.vars))}${APP_CONTEXT_TAGS.vars[1]}\n` : '';
+  const parts = [`About the app${app.name ? `: ${stripTags(app.name)}` : ''}`];
+  if (app.description) parts.push(stripTags(app.description.trim()));
   if (app.screens?.length) {
     parts.push('', 'Screens:');
     for (const s of app.screens) {
-      parts.push(`- ${s.name}${s.description ? `: ${s.description}` : ''}${s.howToReach ? ` (reach it via ${s.howToReach})` : ''}`);
+      parts.push(
+        `- ${stripTags(s.name)}${s.description ? `: ${stripTags(s.description)}` : ''}${s.howToReach ? ` (reach it via ${stripTags(s.howToReach)})` : ''}`,
+      );
     }
   }
   if (app.flows?.length) {
     parts.push('', 'Common flows:');
-    for (const f of app.flows) parts.push(`- ${f.name}: ${f.steps}`);
+    for (const f of app.flows) parts.push(`- ${stripTags(f.name)}: ${stripTags(f.steps)}`);
   }
-  if (app.instructions) parts.push('', app.instructions.trim());
+  if (app.instructions) parts.push('', stripTags(app.instructions.trim()));
   parts.push('', 'The screen description in each message is the source of truth for what is visible right now; use the app notes above to plan how to get where the user wants.');
   const [open, close] = APP_CONTEXT_TAGS.context;
   return `${base}\n\n${vars}${open}\n${parts.join('\n')}\n${close}${user}`;

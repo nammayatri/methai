@@ -262,6 +262,9 @@ export class VoiceAssistant {
   private conversation: { model: AgentModel; endedAt: number; lastScreen: string } | null = null;
   /** The conversation as `config.memory` keeps it (carried over from a recent session, or this one's). */
   private memoryEntries: MemoryEntry[] = [];
+  /** Serializes memory saves/clears; bumped by forgetConversation so queued saves cannot resurrect it. */
+  private memoryGen = 0;
+  private memoryQueue: Promise<void> = Promise.resolve();
   private abort: AbortController | null = null;
   private interruptHandler: (() => void) | null = null;
   /** A typed request waiting for the next listening turn, and the turn listening right now. */
@@ -438,8 +441,13 @@ export class VoiceAssistant {
 
   private saveMemory(memory: ConversationMemory) {
     if (!this.memoryEntries.length) return;
-    Promise.resolve()
-      .then(() => memory.save({ entries: this.memoryEntries, endedAt: Date.now() }))
+    const gen = this.memoryGen;
+    const snapshot = { entries: this.memoryEntries, endedAt: Date.now() };
+    // Ordered behind earlier saves/clears; skipped entirely if forgotten in the meantime.
+    this.memoryQueue = this.memoryQueue
+      .then(async () => {
+        if (gen === this.memoryGen) await memory.save(snapshot);
+      })
       .catch(() => {});
   }
 
@@ -448,10 +456,13 @@ export class VoiceAssistant {
    * fresh. Call it on logout, or when a task is over (a ride completed).
    */
   async forgetConversation(): Promise<void> {
+    this.memoryGen++; // queued saves from before this call must not write afterwards
     this.memoryEntries = [];
     this.conversation = null;
     if (!this.abort) this.set({ log: [] });
-    await Promise.resolve(this.config?.memory?.clear()).catch(() => {});
+    const queued = this.memoryQueue.then(() => this.config?.memory?.clear()).catch(() => {});
+    this.memoryQueue = queued.then(() => {});
+    await queued;
   }
 
   /**
@@ -538,6 +549,7 @@ export class VoiceAssistant {
     const memory = config.memory;
     let remembered = false;
     if (memory && !resumed) {
+      await this.memoryQueue; // let the previous session's last save land before reading
       const stored = await Promise.resolve()
         .then(() => memory.load())
         .catch(() => null);

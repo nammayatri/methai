@@ -191,7 +191,7 @@ impl Config {
             },
             other => anyhow::bail!("AUTH_MODE must be 'backend' or 'off', not {other:?}"),
         };
-        Ok(Self {
+        let cfg = Self {
             port: var("PORT", "8790").parse()?,
             grid_key: secret("GRID_API_KEY", "grid/key"),
             grid_base_url: var("GRID_BASE_URL", "https://grid.ai.juspay.net/v1").trim_end_matches('/').to_string(),
@@ -199,7 +199,7 @@ impl Config {
             auth_cache: Duration::from_secs(var("AUTH_CACHE_SECS", "300").parse()?),
             limits: Limits {
                 redis_url: env::var("REDIS_URL").ok().filter(|v| !v.trim().is_empty()),
-                redis_cluster: var("REDIS_CLUSTER", "false") == "true",
+                redis_cluster: flag("REDIS_CLUSTER"),
                 api: rate_limit("API", "120", "60")?,
             },
             realtime: Realtime {
@@ -226,10 +226,25 @@ impl Config {
                 kafka_brokers: env::var("KAFKA_BROKERS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
                 rider_topic: var("VOICE_RIDER_SESSIONS_TOPIC", "voice-assistant-rider-sessions"),
                 driver_topic: var("VOICE_DRIVER_SESSIONS_TOPIC", "voice-assistant-driver-sessions"),
-                transcripts: var("STORE_TRANSCRIPTS", "false") == "true",
+                transcripts: flag("STORE_TRANSCRIPTS"),
             },
-        })
+        };
+        // Mis-set durations/levels must fail loudly at boot, not silently expire every
+        // session (0) or disable manual turn detection (NaN / out of range).
+        if cfg.realtime.idle.is_zero() || cfg.realtime.max_session.is_zero() {
+            anyhow::bail!("REALTIME_IDLE_SECS and REALTIME_MAX_SESSION_SECS must be > 0");
+        }
+        let level = cfg.realtime.turns.speech_level;
+        if !level.is_finite() || !(0.0..=1.0).contains(&level) {
+            anyhow::bail!("REALTIME_SPEECH_LEVEL must be a number in 0..=1, not {level}");
+        }
+        Ok(cfg)
     }
+}
+
+/** A boolean env flag: trimmed, case-insensitive "true" (defaults differ per flag; unset = false). */
+fn flag(name: &str) -> bool {
+    var(name, "false").trim().eq_ignore_ascii_case("true")
 }
 
 /// What every handler gets: settings and the HTTP client (ctx), the login check and the rate limits.

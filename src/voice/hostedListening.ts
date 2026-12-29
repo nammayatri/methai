@@ -102,8 +102,12 @@ export function speechEndpointer(opts: { endSilenceMs: number; noSpeechMs: numbe
       recent.push({ level, ms });
       recentMs += ms;
       while (recentMs - recent[0].ms >= NOISE_WINDOW_MS) recentMs -= recent.shift()!.ms;
-      // Capped: someone who talks from the first moment has no quiet in the window yet.
-      noise = Math.min(MAX_NOISE, ...recent.map(r => r.level));
+      // Learn the room floor fast before speech starts (steady noise becomes the floor),
+      // but never let it rise while speaking: after ~2 s of continuous speech the window
+      // holds only speech, and a rising floor would reclassify a softer continuation as
+      // silence and cut the turn mid-sentence. While speaking it may only fall.
+      const winMin = Math.min(MAX_NOISE, ...recent.map(r => r.level));
+      if (!speaking || winMin < noise) noise = winMin;
       const loud = level >= Math.max(MIN_SPEECH_LEVEL, noise * ABOVE_NOISE);
       if (loud) {
         loudFor += ms;
