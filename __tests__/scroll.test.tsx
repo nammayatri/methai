@@ -109,6 +109,38 @@ test('scroll pages the biggest list that scrolls that way, or the one around an 
   await act(async () => renderer.unmount());
 });
 
+test('generic scroll targets the list in the foreground sheet, not the bigger background feed', async () => {
+  const SheetCtx = createContext<unknown>(null);
+  const sheet = { expand: () => {}, collapse: () => {}, snapToIndex: () => {} };
+  let renderer!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <ScreenContextProvider>
+        <FakeScrollView name="feed">
+          <Button title="Ride" onPress={() => {}} />
+        </FakeScrollView>
+        <SheetCtx.Provider value={sheet}>
+          <FakeScrollView name="sheetlist">
+            <Button title="Confirm" onPress={() => {}} />
+          </FakeScrollView>
+        </SheetCtx.Provider>
+      </ScreenContextProvider>,
+    );
+  });
+  const [feed, sheetlist] = renderer.root.findAllByType(FakeScrollView).map(n => n.instance as FakeScrollView);
+  const provider = renderer.root.findByType(ScreenContextProvider).instance as ScreenContextProvider;
+  const root = currentRootOf(fiberOfInstance(provider));
+  const sizes = new Map<any, { frame: any; content: any }>([
+    [feed, { frame: { x: 0, y: 0, width: 400, height: 800 }, content: { x: 0, y: 0, width: 400, height: 3000 } }],
+    [sheetlist, { frame: { x: 0, y: 400, width: 400, height: 400 }, content: { x: 0, y: 400, width: 400, height: 1200 } }],
+  ]);
+  const measure = async (s: Scrollable) => sizes.get(s.instance) ?? null;
+  expect(await scrollScreen(root, 'down', undefined, measure)).toEqual({ ok: true, message: 'Scrolled down.' });
+  expect(sheetlist.scrolledTo).toHaveLength(1); // foreground sheet list scrolls
+  expect(feed.scrolledTo).toEqual([]); // background feed behind the sheet does not
+  await act(async () => renderer.unmount());
+});
+
 test('the off-screen elements nearest to the screen are the ones listed', () => {
   const far = Array.from({ length: 20 }, (_, i) => ({ id: `far_${i}`, kind: 'button' as const, label: `Far ${i}`, actions: ['press' as const], disabled: false, offscreen: true, offscreenBy: 900 + i }));
   const yes = { ...far[0], id: 'extra_fare_yes', label: 'Yes', offscreenBy: 40 };

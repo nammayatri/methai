@@ -1,4 +1,4 @@
-import { Dimensions } from 'react-native';
+import { Dimensions, Modal } from 'react-native';
 import { Fiber, FiberTag, firstHostFiber, publicInstanceOf } from './fiber';
 import { isHidden } from './extract';
 import { boundsOf, distanceOutside, measureInWindow } from './measure';
@@ -66,6 +66,14 @@ interface Sheet {
   collapse: () => void;
 }
 
+/** Whether `fiber` sits inside a React Native Modal (rendered above everything else). */
+function inModal(fiber: Fiber): boolean {
+  for (let n: Fiber | null = fiber; n; n = n.return) {
+    if (n.elementType === Modal) return true;
+  }
+  return false;
+}
+
 /** The pull-up sheet `fiber` is in, if any. */
 export function sheetAround(fiber: Fiber): Sheet | null {
   for (let n = fiber.return; n; n = n.return) {
@@ -118,8 +126,13 @@ export async function scrollScreen(
     (m): m is { s: Scrollable; g: { frame: Bounds; content: Bounds } } =>
       !!m.g && m.g.frame.width > 0 && m.g.frame.height > 0 && m.g.frame.y < H && m.g.frame.y + m.g.frame.height > 0 && m.g.frame.x < W && m.g.frame.x + m.g.frame.width > 0,
   );
-  // With an element: the innermost list around it. Otherwise: the biggest one on screen.
-  const target = inside ? measured[measured.length - 1] : [...measured].sort((a, b) => area(b.g.frame) - area(a.g.frame))[0];
+  // With an element: the innermost list around it. Otherwise: the biggest foreground list —
+  // a list inside a modal or pull-up sheet counts as foreground, since a bigger background
+  // list behind it also overlaps the window but scrolling that one moves content the user
+  // cannot see (and the sheet never expands).
+  const foreground = measured.filter(m => sheetAround(m.s.fiber) !== null || inModal(m.s.fiber));
+  const pool = foreground.length ? foreground : measured;
+  const target = inside ? measured[measured.length - 1] : [...pool].sort((a, b) => area(b.g.frame) - area(a.g.frame))[0];
   if (!target) return { ok: false, message: `Nothing on screen scrolls ${horizontal ? 'sideways' : 'up or down'}${inside ? ' around that element' : ''}.` };
 
   const sheet = horizontal ? null : sheetAround(target.s.fiber);
