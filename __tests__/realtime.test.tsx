@@ -62,6 +62,111 @@ function fakeAudio() {
   return { audio, log, mic: (c: string, voice?: number) => onChunk?.(c, voice) };
 }
 
+describe('the connection is lost', () => {
+  const start = async (options: object = {}, session: object = {}) => {
+    const { audio, log } = fakeAudio();
+    const model = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS, ...options });
+    const ran: string[] = [];
+    const base = { greeting: 'Hi', instructions: '', screen: 'Home', tools: [], voiceInterruptions: 'smart', signal: new AbortController().signal, emit: () => {}, handle: () => {} };
+    const runTool = async (name: string) => (ran.push(name), { isError: false, content: 'ok' });
+    const end: { error?: any; over: boolean } = { over: false };
+    void model
+      .run({ ...base, runTool, ...session } as unknown as Parameters<typeof model.run>[0])
+      .catch(e => (end.error = e))
+      .finally(() => (end.over = true));
+    await jest.advanceTimersByTimeAsync(5);
+    const checks = () => FakeWS.last.sent.filter(m => m.type === 'session.update').length - 1; // the first opens the session
+    return { ws: FakeWS.last, end, ran, log, checks };
+  };
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('the server goes silent on an open socket: the session ends and says why', async () => {
+    const t = await start();
+    t.ws.server({ type: 'session.updated' });
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(t.checks()).toBe(1);
+    expect(t.end.over).toBe(false);
+    await jest.advanceTimersByTimeAsync(7000);
+    expect(t.end.error).toMatchObject({ connectionLost: true });
+    expect(t.ws.readyState).toBe(3);
+  });
+
+  test('a quiet server that answers, even slowly, keeps the session', async () => {
+    const t = await start();
+    for (let i = 0; i < 10; i++) {
+      const before = t.checks();
+      while (t.checks() === before) await jest.advanceTimersByTimeAsync(1000);
+      await jest.advanceTimersByTimeAsync(3000);
+      t.ws.server({ type: 'session.updated' });
+    }
+    expect(t.end.over).toBe(false);
+  });
+
+  test('muted: the server is not asked, and the session stays', async () => {
+    const t = await start({}, { muted: true });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(t.checks()).toBe(0);
+    expect(t.end.over).toBe(false);
+  });
+
+  test('the phone says there is no internet: it ends at once, and stops watching', async () => {
+    let lost!: () => void;
+    const stop = jest.fn();
+    const t = await start({ watchConnection: (cb: () => void) => ((lost = cb), stop) });
+    lost();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(t.end.error).toMatchObject({ connectionLost: true });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  test('no internet from the start: the mic never opens', async () => {
+    const stop = jest.fn();
+    const t = await start({ micDuringGreeting: true, watchConnection: (cb: () => void) => (cb(), stop) });
+    expect(t.end.error).toMatchObject({ connectionLost: true });
+    expect(t.log).not.toContain('capture');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  test('a socket that never opens is given up on', async () => {
+    class NeverOpens {
+      readyState = 0;
+      send() {}
+      close() {}
+    }
+    const t = await start({ WebSocketImpl: NeverOpens });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(t.end.error).toMatchObject({ connectionLost: true });
+  });
+
+  test('cut off mid-conversation is an error; the agent hanging up is not', async () => {
+    const said = { type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'Hello' };
+    const cut = await start();
+    cut.ws.server(said);
+    cut.ws.onclose?.({ code: 1006 });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(cut.end.error).toMatchObject({ connectionLost: true });
+    const hungUp = await start();
+    hungUp.ws.server(said);
+    hungUp.ws.onclose?.({ code: 1000 });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(hungUp.end).toEqual({ over: true });
+  });
+
+  test('lost while pressing: the presses still waiting are not done', async () => {
+    let lost!: () => void;
+    const ran: string[] = [];
+    const t = await start(
+      { watchConnection: (cb: () => void) => ((lost = cb), () => {}) },
+      { runTool: async (name: string) => (ran.push(name), lost(), { isError: false, content: 'ok' }) },
+    );
+    const call = (id: string, name: string) => ({ type: 'function_call', call_id: id, name, arguments: '{}' });
+    t.ws.server({ type: 'response.done', response: { output: [call('c1', 'scroll'), call('c2', 'press_element')] } });
+    await jest.advanceTimersByTimeAsync(5);
+    expect(ran).toEqual(['scroll']);
+  });
+});
+
 const tick = () => act(async () => new Promise(r => setTimeout(r, 0)));
 
 function Shop() {

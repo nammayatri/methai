@@ -162,6 +162,8 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
       setup = { ...setup, screen: description };
       return [sessionUpdate()];
     },
+    // The session as it already is: the server confirms it.
+    check: () => (setup ? [sessionUpdate()] : []),
     // The model learns how much of its answer was heard (otherwise it thinks all of it was).
     interrupted: ({ replyId, heardMs }) => [
       { type: 'response.cancel' },

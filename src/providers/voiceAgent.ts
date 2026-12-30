@@ -5,7 +5,7 @@
 import { base64ToBytes, bytesToBase64, floatToPcm16Base64, pcm16Base64ToFloat, resample } from '../voice/pcm';
 import type { PcmAudioIO, RealtimeConnection } from './realtime';
 import type { ToolCallResult } from '../screen/ScreenContextProvider';
-import type { RealtimeVoiceModel } from '../agent/session';
+import { ConnectionLostError, type RealtimeVoiceModel } from '../agent/session';
 import type { ToolSpec } from '../agent/llm';
 import { voiceAudio, type TurnEnd, type VoiceStart, type VoiceInterruptions } from '../voice/voiceAudio';
 
@@ -81,6 +81,8 @@ export interface VoiceAgentProtocol {
   screen?: (description: string) => object[];
   /** The agent was cut off after the user heard `heardMs` of reply `replyId` (cancel, truncate…). */
   interrupted?: (reply: { replyId?: string; heardMs: number }) => object[];
+  /** A message the server always answers and that changes nothing: tells a dead connection from a quiet one. */
+  check?: () => object[];
   /** Sent every `everyMs` so an idle connection stays open. */
   keepAlive?: { everyMs: number; message: () => object };
   /** No 'reply-done' event: a reply is over after this long without audio. */
@@ -110,9 +112,22 @@ export interface VoiceAgentOptions {
    * until the greeting is over or cut off. Default false.
    */
   micDuringGreeting?: boolean;
+  /**
+   * Calls `lost` when the phone has no internet (at once if it has none already), e.g. from NetInfo,
+   * so the session ends right away; returns what stops watching. Without it a lost connection is
+   * noticed when the server stops answering.
+   */
+  watchConnection?: (lost: () => void) => () => void;
   /** For tests / non-RN runtimes. Defaults to the global WebSocket. */
   WebSocketImpl?: any;
 }
+
+/** Connecting for longer than this has failed. */
+const CONNECT_MS = 10_000;
+/** Nothing from the server for this long: ask whether it's there… */
+const QUIET_MS = 4000;
+/** …and with no answer for this long the connection is lost. Answers can take 3 s. */
+const ANSWER_MS = 6000;
 
 const convert = (chunk: string, from: number, to: number) => (from === to ? chunk : floatToPcm16Base64(resample(pcm16Base64ToFloat(chunk), from, to)));
 
@@ -139,6 +154,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
       ws.binaryType = 'arraybuffer';
       let cutOff: (() => void) | undefined;
       let endTurn: (() => void) | undefined;
+      const lost = (why: string) => new ConnectionLostError(`${protocol.name} ${why}`);
       let listening = false; // the user has the floor: the greeting is over, or they cut it off
       const mic = voiceAudio(opts.audio, {
         // Read live from the session, so the user can switch between interrupting and taking turns.
@@ -173,9 +189,35 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           for (const m of messages) if (ws.readyState === 1) ws.send(JSON.stringify(m));
         }
 
+        // A phone that loses the internet often doesn't close the socket: it stays open and silent while
+        // the mic listens to nobody.
+        const connectTimer = setTimeout(() => void finish(lost('no connection')), CONNECT_MS);
+        let heardAt = 0; // the server's last message (0: not connected yet)
+        let checkedAt = 0; // asked whether it's there, not answered yet
+        let tickedAt = Date.now();
+        const watch = setInterval(() => {
+          const now = Date.now();
+          const paused = now - tickedAt > 3000; // the app itself was asleep
+          tickedAt = now;
+          // Muted or away, nobody is waiting for an answer.
+          if (!heardAt || paused || session.muted || session.away) {
+            heardAt &&= now;
+            checkedAt = 0;
+          } else if (checkedAt) {
+            if (now - checkedAt >= ANSWER_MS) void finish(lost('the server stopped answering'));
+          } else if (opened && protocol.check && now - heardAt >= QUIET_MS) {
+            checkedAt = now;
+            send(...protocol.check());
+          }
+        }, 1000);
+        let unwatch: (() => void) | undefined;
+
         const finish = async (error?: Error) => {
           if (settled) return;
           settled = true;
+          clearTimeout(connectTimer);
+          clearInterval(watch);
+          unwatch?.();
           clearTimeout(replyTimer);
           if (keepAlive) clearInterval(keepAlive);
           signal.removeEventListener('abort', onAbort);
@@ -261,6 +303,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           clearTimeout(replyTimer);
           toolQueue = toolQueue.then(async () => {
             for (const call of batch) {
+              if (settled) return; // nobody would hear what was done
               let result: ToolCallResult;
               if (protocol.endTool && call.name === protocol.endTool) {
                 endRequested = true;
@@ -345,18 +388,25 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           }
         };
 
+        unwatch = opts.watchConnection?.(() => void finish(lost('no internet')));
+        if (settled) return unwatch?.();
         if (opts.micDuringGreeting) startMic();
         ws.onopen = () => {
+          clearTimeout(connectTimer);
+          heardAt = Date.now();
           if (!protocol.open.afterMessage) sendOpening();
         };
-        ws.onerror = (e: any) => void finish(new Error(`${protocol.name} connection error${e?.message ? `: ${e.message}` : ''}`));
+        ws.onerror = (e: any) => void finish(lost(`connection error${e?.message ? `: ${e.message}` : ''}`));
         ws.onclose = (e: any) => {
           // The agent hangs up by closing the socket; let the goodbye finish playing.
           if (settled) return;
-          if (userSpoke) void finish();
+          if (e?.code === 1006) void finish(lost('connection closed')); // no goodbye: cut off
+          else if (userSpoke) void finish();
           else void finish(new Error(protocol.closeError?.(e) ?? `${protocol.name} connection closed (${e?.code ?? '?'}) ${e?.reason ?? ''}`.trim()));
         };
         ws.onmessage = (msg: { data: any }) => {
+          heardAt = Date.now();
+          checkedAt = 0;
           const bytes = typeof msg.data === 'string' ? null : frameBytes(msg.data);
           if (bytes) {
             if (bytes.length) handle({ type: 'audio', base64: bytesToBase64(bytes) });

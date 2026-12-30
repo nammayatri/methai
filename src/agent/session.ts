@@ -62,6 +62,11 @@ export interface RealtimeVoiceModel {
   run(session: RealtimeSession): Promise<void>;
 }
 
+/** The connection to the voice is gone (no internet, or nothing comes back): trying again may help. */
+export class ConnectionLostError extends Error {
+  readonly connectionLost = true;
+}
+
 export type SessionEndReason = 'user' | 'stop-phrase' | 'silence' | 'agent' | 'error' | 'max-turns';
 
 /** Everything that happens in the assistant, the same for every kind of assistant: for logs and debugging. */

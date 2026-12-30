@@ -252,6 +252,8 @@ export interface AssistantStatus {
    */
   muted: boolean;
   error?: string;
+  /** With `error`: the connection was lost, so trying again may help. */
+  connectionLost?: boolean;
 }
 
 /** Voice-first assistant: greet → listen → act on the screen → speak → (listen again…) → idle. */
@@ -562,7 +564,7 @@ export class VoiceAssistant {
     const runTool = this.toolRunner(config);
     this.trace({ type: 'session-start', kind: 'realtime' in config ? 'realtime' : 'chat', resumed: resumed || remembered });
     this.controller.setActive(true);
-    this.set({ state: 'greeting', transcript: '', muted: false, error: undefined, ...(!resumed && { log: [] }) });
+    this.set({ state: 'greeting', transcript: '', muted: false, error: undefined, connectionLost: undefined, ...(!resumed && { log: [] }) });
     this.interruptHandler = null;
     this.progressSpeech = Promise.resolve();
     try {
@@ -700,7 +702,7 @@ export class VoiceAssistant {
       if (!signal.aborted) {
         this.endReason ??= 'error';
         // Lost while muted: the user isn't using it now, and unmuting reconnects.
-        if (!this.status.muted) this.set({ error: e?.message ?? String(e) });
+        if (!this.status.muted) this.set({ error: e?.message ?? String(e), connectionLost: e?.connectionLost === true });
       }
     } finally {
       if (this.conversation) this.conversation = { ...this.conversation, endedAt: Date.now() };

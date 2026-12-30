@@ -56,6 +56,8 @@ export interface AssistantOverlayProps {
    * main button then shows a cross, as it closes the assistant. Pass its texts; {} for English.
    */
   mute?: { mutedCaption?: string; muteLabel?: string; unmuteLabel?: string };
+  /** What the bubble says for a few seconds when the session breaks off. Default: English. */
+  errorCaptions?: { connectionLost?: string; other?: string };
   accessibilityLabel?: string;
 }
 
@@ -78,9 +80,10 @@ export function AssistantOverlay({
   heardCaptions,
   interruptions,
   mute,
+  errorCaptions,
   accessibilityLabel = 'Voice assistant',
 }: AssistantOverlayProps) {
-  const { state, transcript, log, toggle, submitText, available, muted, mute: muteMic, unmute } = useAssistant();
+  const { state, transcript, log, toggle, submitText, available, muted, mute: muteMic, unmute, error, connectionLost } = useAssistant();
   const { height } = useWindowDimensions();
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState('');
@@ -102,7 +105,9 @@ export function AssistantOverlay({
       ? transcript.trim()
       : '';
   const active = state !== 'idle' || muted;
-  const caption = speaking ? shownReply : muted ? mute?.mutedCaption ?? 'Muted' : heard;
+  const failed = useBriefly(!active && error !== undefined, ERROR_SHOWN_MS);
+  const errorText = connectionLost ? errorCaptions?.connectionLost ?? 'Connection lost. Tap to try again.' : errorCaptions?.other ?? 'Something went wrong. Tap to try again.';
+  const caption = failed ? errorText : speaking ? shownReply : muted ? mute?.mutedCaption ?? 'Muted' : heard;
 
   const submit = () => {
     setTyping(false);
@@ -266,6 +271,18 @@ function useTypewriter(text: string, charsPerSecond: number): string {
   return shown;
 }
 
+/** True for `ms` from when `on` becomes true. */
+function useBriefly(on: boolean, ms: number): boolean {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    setOver(false);
+    if (!on) return;
+    const timer = setTimeout(() => setOver(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && !over;
+}
+
 const bubbleSide = (left: boolean) => (left ? { marginLeft: 8 } : { marginRight: 8 });
 
 function useLoop(make: (value: Animated.Value) => Animated.CompositeAnimation): Animated.Value {
@@ -333,6 +350,7 @@ function Cross({ color }: { color: string }) {
   );
 }
 
+const ERROR_SHOWN_MS = 8000;
 const MUTE_SIZE = 44;
 const MUTED_COLOR = '#D92D20';
 

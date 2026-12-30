@@ -10,7 +10,7 @@ export type { OpenAIChatModelOptions } from './providers/openai';
 export type { AgentModel, ModelToolCall, ModelToolResult, ModelTurn, RunAgentOptions, SpokenRequest, UserRequest } from './agent/agent';
 export { DEFAULT_STOP_PHRASES, isStopPhrase, OPENING_REQUEST, requestWithAlternatives, screenChangeNote, userTapNote, VoiceAssistant } from './agent/assistant';
 export type { AssistantConfig, AssistantMessage, HeardSpeech, ListenOptions, SpeakOptions, SpeakResult, ConversationMode, SessionStart, AssistantState, AssistantStatus, VoiceIO } from './agent/assistant';
-export { describeEvent } from './agent/session';
+export { ConnectionLostError, describeEvent } from './agent/session';
 export { DEFAULT_MEMORY_ENTRIES, DEFAULT_MEMORY_WITHIN_MS, describeAction, isFresh, memoryPrompt, remember, type ConversationMemory, type MemoryEntry, type StoredConversation } from './agent/memory';
 export type { AssistantEvent, RealtimeControls, RealtimeEvent, RealtimeSession, RealtimeVoiceModel, SessionEndReason } from './agent/session';
 export { composeTools, confirmBefore, toolTimeout } from './agent/tools';

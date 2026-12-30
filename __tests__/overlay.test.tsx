@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Text, TextInput, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
-import { AssistantOverlay, ScreenContextProvider, toCaptionText, typedSoFar, type AgentModel, type ConversationStyle, type VoiceIO } from '../src';
+import { AssistantOverlay, ConnectionLostError, ScreenContextProvider, toCaptionText, typedSoFar, type AgentModel, type ConversationStyle, type RealtimeVoiceModel, type VoiceIO } from '../src';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -165,4 +165,41 @@ test('the mute button: only while active, says it is muted, and the cross closes
   expect(assistant.getStatus()).toMatchObject({ state: 'idle', muted: false });
   expect(button('Unmute microphone')).toBeUndefined();
   await act(async () => r.unmount());
+});
+
+test('a lost connection is said beside the button for a while, and the next tap clears it', async () => {
+  jest.useFakeTimers();
+  const runs = jest.fn();
+  const realtime: RealtimeVoiceModel = {
+    run: ({ signal }) => {
+      runs();
+      return runs.mock.calls.length === 1 ? Promise.reject(new ConnectionLostError('gone')) : new Promise(resolve => signal.addEventListener('abort', () => resolve()));
+    },
+  };
+  let renderer!: TestRenderer.ReactTestRenderer;
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <ScreenContextProvider assistant={{ realtime }}>
+        <View />
+        <AssistantOverlay errorCaptions={{ connectionLost: 'No internet' }} />
+      </ScreenContextProvider>,
+    );
+  });
+  const texts = () => renderer.root.findAllByType(Text).map(t => t.props.children);
+  const tap = () =>
+    act(async () => {
+      renderer.root.findByProps({ accessibilityLabel: 'Voice assistant' }).props.onPress();
+      await jest.advanceTimersByTimeAsync(100);
+    });
+  await tap();
+  expect(texts()).toContain('No internet');
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(8000);
+  });
+  expect(texts()).not.toContain('No internet');
+  await tap();
+  expect(runs).toHaveBeenCalledTimes(2);
+  expect(texts()).not.toContain('No internet');
+  act(() => renderer.unmount());
+  jest.useRealTimers();
 });
