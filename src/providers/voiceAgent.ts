@@ -6,10 +6,14 @@ import { base64ToBytes, bytesToBase64, floatToPcm16Base64, pcm16Base64ToFloat, r
 import type { PcmAudioIO, RealtimeConnection } from './realtime';
 import type { ToolCallResult } from '../screen/ScreenContextProvider';
 import type { RealtimeVoiceModel } from '../agent/session';
-import type { ToolSpec } from '../agent/llm';
+import { WAIT_TOOL, type ToolSpec } from '../agent/llm';
 import { voiceAudio, type TurnEnd, type VoiceStart, type VoiceInterruptions } from '../voice/voiceAudio';
 
 const RATE = 24000; // PcmAudioIO's rate
+/** A reply to tool results is held at most this long: one that is still being made by then is a long answer. */
+const HOLD_MS = 1500;
+/** After this long without a word, the user is told that something is still loading. */
+const LONG_QUIET_MS = 5000;
 
 /** What the protocol is told when a session opens. */
 export interface VoiceAgentSetup {
@@ -33,21 +37,24 @@ export type VoiceAgentEvent =
   | { type: 'ready' }
   /** The audio formats the server settled on (PCM sample rates). */
   | { type: 'audio-format'; inputRate?: number; outputRate?: number }
+  /** The agent began a reply. With `responseId` on what follows, a reply the user has talked past can be dropped. */
+  | { type: 'reply-started'; responseId?: string }
   /** A chunk of the agent's voice (PCM16 base64 at the output rate); `replyId` groups a reply. */
-  | { type: 'audio'; base64: string; replyId?: string }
+  | { type: 'audio'; base64: string; replyId?: string; responseId?: string }
   /** The agent's reply has been fully sent (its audio may still be playing). */
-  | { type: 'reply-done'; cancelled?: boolean }
+  | { type: 'reply-done'; cancelled?: boolean; responseId?: string }
   /** What the agent says, as text: `partial` pieces as written, then (or only) the whole reply. */
-  | { type: 'agent-text'; text: string; partial?: boolean }
+  | { type: 'agent-text'; text: string; partial?: boolean; responseId?: string }
   /** The user's words: live (`final: false`) or the turn's transcript. */
   | { type: 'user-text'; text: string; final: boolean }
   /** The server heard the user start talking (it stops the agent's reply). */
   | { type: 'user-speaking' }
   /** The agent wants these tools run, in order. */
-  | { type: 'tool-calls'; calls: VoiceAgentToolCall[] }
+  | { type: 'tool-calls'; calls: VoiceAgentToolCall[]; responseId?: string }
   /** Messages to send back right away (e.g. pong). */
   | { type: 'send'; messages: object[] }
-  | { type: 'error'; message: string; fatal?: boolean };
+  /** `busy`: a reply was asked for while another was still being made, so that one won't come. */
+  | { type: 'error'; message: string; fatal?: boolean; busy?: boolean };
 
 /**
  * A provider's WebSocket protocol, as data plus small mapping functions. See realtime.ts for OpenAI
@@ -139,12 +146,13 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
       ws.binaryType = 'arraybuffer';
       let cutOff: (() => void) | undefined;
       let endTurn: (() => void) | undefined;
+      let newTurn: (() => void) | undefined;
       let listening = false; // the user has the floor: the greeting is over, or they cut it off
       const mic = voiceAudio(opts.audio, {
         // Read live from the session, so the user can switch between interrupting and taking turns.
         voiceInterruptions: () => opts.voiceInterruptions ?? session.voiceInterruptions,
         onMicLevel: level => session.emit({ type: 'mic-level', level }),
-        onSpeech: () => listening && session.emit({ type: 'user-speaking' }),
+        onSpeech: () => listening && newTurn?.(),
         onBargeIn: () => cutOff?.(),
         turnEnd: protocol.endTurn && opts.turnEnd,
         voiceStart: opts.voiceStart,
@@ -165,6 +173,18 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
         // The reply playing, for "how much did the user hear" when it's cut off.
         let reply: { id?: string; startedAt: number; queuedMs: number } | null = null;
         let replyTimer: ReturnType<typeof setTimeout> | undefined;
+        let active: string | undefined; // the reply the server is making
+        let asked = false; // the app asked for a reply that hasn't started
+        let askAgain = false; // it was refused because a dropped reply was still ending
+        // Replies the user has talked past, and whether they heard any of it: never spoken or acted on.
+        const dropped = new Map<string, { heard: boolean }>();
+        // Speech is slower than pressing, so a line at every step is still being said when the screen
+        // is far ahead. The user hears the first line and the answer: a reply to tool results is held
+        // until it's known whether it presses on (a step in between, not said) or is the answer.
+        let held: { audio: Extract<VoiceAgentEvent, { type: 'audio' }>[]; texts: string[]; timer: ReturnType<typeof setTimeout> } | null = null;
+        let fromTools = false; // the reply asked for answers tool results
+        let spoke = false; // the user heard something since they last talked
+        let voiceEndsAt = Date.now();
         let toolQueue = Promise.resolve();
         let settled = false;
         const keepAlive = protocol.keepAlive && setInterval(() => send(protocol.keepAlive!.message()), protocol.keepAlive.everyMs);
@@ -177,6 +197,7 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           if (settled) return;
           settled = true;
           clearTimeout(replyTimer);
+          discardHeld();
           if (keepAlive) clearInterval(keepAlive);
           signal.removeEventListener('abort', onAbort);
           await mic.close(!!error || signal.aborted);
@@ -224,18 +245,71 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
             .catch(e => finish(e));
         };
 
+        const play = (event: Extract<VoiceAgentEvent, { type: 'audio' }>) => {
+          const pcm = convert(event.base64, outRate, RATE);
+          if (!reply || (event.replyId && event.replyId !== reply.id)) reply = { id: event.replyId, startedAt: Date.now(), queuedMs: 0 };
+          // PCM16 mono 24 kHz: 48 bytes per ms, 4 base64 characters per 3 bytes.
+          const ms = (pcm.length * 3) / 4 / 48;
+          reply.queuedMs += ms;
+          voiceEndsAt = Math.max(voiceEndsAt, Date.now()) + ms;
+          spoke = true;
+          session.emit({ type: 'agent-audio', level: mic.play(pcm) });
+        };
+
+        function discardHeld() {
+          if (held) clearTimeout(held.timer);
+          held = null;
+        }
+
+        /** The held reply is said after all. */
+        const releaseHeld = () => {
+          const h = held;
+          discardHeld();
+          if (!h || session.away) return;
+          h.audio.forEach(play);
+          h.texts.forEach(text => session.emit({ type: 'agent-text', text }));
+        };
+
         /** The agent stops talking now; the protocol learns how much the user heard. */
         const stopReply = () => {
+          discardHeld();
           mic.flush();
+          voiceEndsAt = Date.now();
           clearTimeout(replyTimer);
           const heardMs = reply ? Math.max(0, Math.min(reply.queuedMs, Date.now() - reply.startedAt)) : 0;
           if (reply && protocol.interrupted) send(...protocol.interrupted({ replyId: reply.id, heardMs: Math.round(heardMs) }));
           reply = null;
         };
 
-        endTurn = () => send(...(protocol.endTurn?.() ?? []));
+        const dropActive = (heard: boolean) => {
+          if (!active || dropped.has(active)) return false;
+          dropped.set(active, { heard });
+          return true;
+        };
+
+        endTurn = () => {
+          asked = true;
+          send(...(protocol.endTurn?.() ?? []));
+        };
+        // The user talks again before the reply to their last words is heard: only what they say now
+        // gets an answer. (Without `turnEnd` the server finds the turns, and does this itself.)
+        newTurn = () => {
+          if (opts.turnEnd && dropActive(!!reply && !held)) {
+            if (reply) {
+              stopReply();
+              session.emit({ type: 'interrupted' });
+            } else {
+              discardHeld();
+              send(...(protocol.interrupted?.({ heardMs: 0 }) ?? []));
+            }
+          }
+          spoke = false;
+          session.emit({ type: 'user-speaking' });
+        };
         cutOff = () => {
           listening = true;
+          dropActive(!held);
+          spoke = false;
           if (muted) return;
           muted = true;
           stopReply();
@@ -247,13 +321,18 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
           // A tap: stop the reply and hand the turn to the user.
           interrupt: () => {
             muted = true;
+            dropActive(!held);
             stopReply();
             session.emit({ type: 'interrupted' });
             answered();
           },
           ...(protocol.context && { context: (text: string) => send(...protocol.context!(text)) }),
           ...(protocol.screen && { screen: (description: string) => send(...protocol.screen!(description)) }),
-          ...(protocol.userText && { text: (text: string) => send(...protocol.userText!(text)) }),
+          ...(protocol.userText && { text: (text: string) => {
+              spoke = false;
+              send(...protocol.userText!(text));
+            },
+          }),
         });
 
         const runTools = (batch: VoiceAgentToolCall[]) => {
@@ -281,12 +360,47 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               calls--;
               send(...protocol.toolResult(call, result));
             }
-            if (protocol.afterToolResults) send(...protocol.afterToolResults());
+            if (protocol.afterToolResults) {
+              asked = true;
+              fromTools = true;
+              send(...protocol.afterToolResults());
+            }
           });
         };
 
+        /** The model is told its actions didn't happen; the answer to the user's new words follows. */
+        const refuse = (batch: VoiceAgentToolCall[]) => {
+          for (const call of batch)
+            send(...protocol.toolResult(call, { isError: true, content: 'Not done: the user said something else first. Go by their latest words.' }));
+        };
+
         const handle = (event: VoiceAgentEvent) => {
+          const old = 'responseId' in event && event.responseId ? dropped.get(event.responseId) : undefined;
+          if (event.type === 'reply-done' || event.type === 'tool-calls') active = undefined;
+          if (old) {
+            if (event.type === 'reply-done' || event.type === 'tool-calls') {
+              dropped.delete(event.responseId!);
+              if (event.type === 'tool-calls') refuse(event.calls);
+              if (askAgain && !mic.inTurn() && protocol.afterToolResults) send(...protocol.afterToolResults());
+              askAgain = false;
+              return;
+            }
+            if (event.type === 'agent-text' && old.heard && !event.partial) session.emit({ type: 'agent-text', text: event.text });
+            return;
+          }
           switch (event.type) {
+            case 'reply-started':
+              active = event.responseId;
+              // Asked for before the user began talking again. (One the server starts by itself
+              // meanwhile answers what they are saying now. In a pause it does too: the server may end the
+              // turn before the phone notices.)
+              if (asked && mic.talking() && dropActive(false)) send(...(protocol.interrupted?.({ heardMs: 0 }) ?? []));
+              asked = false;
+              discardHeld();
+              // Nothing said yet since the user talked: this line tells them it's being done.
+              if (fromTools && spoke) held = { audio: [], texts: [], timer: setTimeout(releaseHeld, HOLD_MS) };
+              fromTools = false;
+              break;
             case 'ready':
               ready = true;
               // No greeting: the agent waits for the user.
@@ -299,11 +413,11 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
             case 'audio': {
               if (muted && event.replyId && event.replyId !== reply?.id) muted = false; // a new reply
               if (muted || session.away || !event.base64) break;
-              const pcm = convert(event.base64, outRate, RATE);
-              if (!reply || (event.replyId && event.replyId !== reply.id)) reply = { id: event.replyId, startedAt: Date.now(), queuedMs: 0 };
-              // PCM16 mono 24 kHz: 48 bytes per ms, 4 base64 characters per 3 bytes.
-              reply.queuedMs += (pcm.length * 3) / 4 / 48;
-              session.emit({ type: 'agent-audio', level: mic.play(pcm) });
+              if (held) {
+                held.audio.push(event);
+                break;
+              }
+              play(event);
               if (protocol.replyGapMs) {
                 clearTimeout(replyTimer);
                 replyTimer = setTimeout(answered, protocol.replyGapMs);
@@ -311,10 +425,16 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               break;
             }
             case 'reply-done':
-              if (!event.cancelled) answered();
+              if (event.cancelled) discardHeld();
+              else {
+                releaseHeld();
+                answered();
+              }
               break;
             case 'agent-text':
-              if (!event.partial) session.emit({ type: 'agent-text', text: event.text });
+              if (event.partial) break;
+              if (held) held.texts.push(event.text);
+              else session.emit({ type: 'agent-text', text: event.text });
               break;
             case 'user-text':
               if (event.final) {
@@ -329,17 +449,26 @@ export function voiceAgentModel(protocolSource: VoiceAgentProtocol | (() => Voic
               if (!muted && reply) {
                 stopReply();
                 session.emit({ type: 'interrupted' });
-              } else mic.flush();
+              } else {
+                discardHeld();
+                mic.flush();
+              }
               muted = false;
+              spoke = false;
               session.emit({ type: 'user-speaking' });
               break;
             case 'tool-calls':
+              // A goodbye is said; so is "still loading" when it has been quiet for long.
+              if (event.calls.some(c => c.name === protocol.endTool) || (event.calls.every(c => c.name === WAIT_TOOL) && Date.now() - voiceEndsAt > LONG_QUIET_MS)) releaseHeld();
+              else discardHeld();
               if (event.calls.length) runTools(event.calls);
               break;
             case 'send':
               send(...event.messages);
               break;
             case 'error':
+              asked = false; // it may be the answer to that request
+              if (event.busy && active && dropped.has(active)) askAgain = true;
               if (event.fatal !== false) void finish(new Error(`${protocol.name}: ${event.message}`));
               break;
           }

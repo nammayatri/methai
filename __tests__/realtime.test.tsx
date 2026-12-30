@@ -424,6 +424,121 @@ describe('the mic during the greeting', () => {
   });
 });
 
+const talkSession = async () => {
+  const { audio, log, mic } = fakeAudio();
+  const model = openAIRealtimeModel({ connect: async () => ({ url: 'wss://gw/v1/realtime' }), audio, WebSocketImpl: FakeWS, turnEnd: {} });
+  const stop = new AbortController();
+  const events: any[] = [];
+  const ran: string[] = [];
+  const runTool = async (name: string) => (ran.push(name), { isError: false, content: 'ok' });
+  const session = { greeting: 'Hi', instructions: '', screen: '', tools: [], voiceInterruptions: 'smart', signal: stop.signal, emit: (e: any) => events.push(e), handle: () => {}, runTool };
+  const done = model.run(session as unknown as Parameters<typeof model.run>[0]);
+  await new Promise(r => setTimeout(r, 5));
+  const ws = FakeWS.last;
+  ws.server({ type: 'response.created', response: { id: 'greeting' } });
+  ws.server({ type: 'response.done', response: { id: 'greeting', output: [] } });
+  await new Promise(r => setTimeout(r, 5));
+  const hear = (level: number, voice: number, times: number) => {
+    for (let i = 0; i < times; i++) mic(floatToPcm16Base64(new Float32Array(2400).fill((level / 1.6) ** 2)), voice);
+  };
+  return {
+    ws, events, ran, stop, done,
+    talk: () => hear(0.6, 0.95, 3),
+    pause: () => hear(0.05, 0.05, 5),
+    quiet: (chunks: number) => hear(0.05, 0.05, chunks),
+    created: (id: string) => ws.server({ type: 'response.created', response: { id } }),
+    says: (id: string, text: string) => {
+      ws.server({ type: 'response.output_audio.delta', response_id: id, item_id: `item-${id}`, delta: floatToPcm16Base64(new Float32Array(240).fill(0.1)) });
+      ws.server({ type: 'response.output_audio_transcript.done', response_id: id, transcript: text });
+    },
+    ends: (id: string, output: object[] = []) => ws.server({ type: 'response.done', response: { id, status: 'completed', output } }),
+    played: () => log.filter(l => l.startsWith('play:')).length,
+    spoken: () => events.filter(e => e.type === 'agent-text').map(e => e.text),
+    sent: (type: string) => ws.sent.filter(m => m.type === type),
+    close: async () => {
+      stop.abort();
+      await done;
+    },
+  };
+};
+
+describe('the user talks again before the reply is heard', () => {
+  const start = talkSession;
+
+  test('the reply being made is cancelled and never spoken; the new words are answered', async () => {
+    const t = await start();
+    t.talk();
+    t.pause();
+    t.created('old');
+    t.talk();
+    expect(t.sent('response.cancel')).toHaveLength(1);
+    // The old words' transcript arrives late, and the server hadn't stopped yet.
+    t.ws.server({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: 'But.' });
+    t.says('old', 'What would you like to do?');
+    t.ends('old');
+    expect(t.played()).toBe(0);
+    t.pause();
+    t.created('new');
+    t.says('new', "You're welcome!");
+    expect(t.played()).toBe(1);
+    expect(t.spoken()).toEqual(["You're welcome!"]);
+    await t.close();
+  });
+
+  test('a reply that starts only after they began talking again is dropped too', async () => {
+    const t = await start();
+    t.talk();
+    t.pause();
+    t.talk();
+    t.created('old');
+    t.says('old', 'Old answer');
+    expect(t.sent('response.cancel')).toHaveLength(1);
+    expect(t.played()).toBe(0);
+    await t.close();
+  });
+
+  test('a reply the server starts by itself during a long turn is spoken', async () => {
+    const t = await start();
+    t.talk();
+    t.created('server');
+    t.says('server', 'Answer');
+    expect(t.sent('response.cancel')).toHaveLength(0);
+    expect(t.played()).toBe(1);
+    await t.close();
+  });
+
+  test('its actions are not run, and the model is told so', async () => {
+    const t = await start();
+    t.talk();
+    t.pause();
+    t.created('old');
+    t.talk();
+    t.ends('old', [{ type: 'function_call', call_id: 'c1', name: 'press_element', arguments: '{}' }]);
+    await new Promise(r => setTimeout(r, 5));
+    expect(t.ran).toEqual([]);
+    expect(t.sent('conversation.item.create')[0].item).toMatchObject({ call_id: 'c1', output: expect.stringContaining('Not done') });
+    expect(t.sent('response.create')).toHaveLength(1); // the greeting's only
+    await t.close();
+  });
+
+  test('refused because the old reply was still ending: asked for again once it has', async () => {
+    const t = await start();
+    t.talk();
+    t.pause();
+    t.created('old');
+    t.talk();
+    t.pause();
+    t.ws.server({ type: 'error', error: { message: 'a response is already in progress' } });
+    expect(t.sent('response.create')).toHaveLength(1);
+    t.ends('old');
+    expect(t.sent('response.create')).toHaveLength(2);
+    t.created('new');
+    t.says('new', 'New answer');
+    expect(t.spoken()).toEqual(['New answer']);
+    await t.close();
+  });
+});
+
 /** Answers a press at once, and shows what it led to only later (a push from the server, not a call). */
 function SlowChat() {
   const [lines, setLines] = useState<string[]>([]);
@@ -479,4 +594,141 @@ test('what an action led to comes after its result: the model gets the new scree
     await run;
   });
   await act(async () => r.unmount());
+});
+
+describe('the server ends the turns, sooner or later than the phone does', () => {
+  test('the user pauses mid-sentence and goes on: the answer to the whole sentence is spoken', async () => {
+    const t = await talkSession();
+    t.talk(); // "I want to go to…"
+    t.pause(); // the phone thinks they are done; the server waits
+    t.talk(); // "…Majestic"
+    t.quiet(3); // the server is done before the phone is
+    t.created('r1');
+    t.says('r1', 'Searching for Majestic.');
+    expect(t.sent('response.cancel')).toHaveLength(0);
+    expect(t.spoken()).toEqual(['Searching for Majestic.']);
+    await t.close();
+  });
+
+  test('every turn answered before the phone notices its end is spoken', async () => {
+    const t = await talkSession();
+    for (const id of ['r1', 'r2', 'r3']) {
+      t.talk();
+      t.quiet(3);
+      t.created(id);
+      t.quiet(2); // now the phone notices too
+      t.says(id, id);
+      t.ends(id);
+      await new Promise(r => setTimeout(r, 400)); // past the echo
+    }
+    expect(t.sent('response.cancel')).toHaveLength(0);
+    expect(t.spoken()).toEqual(['r1', 'r2', 'r3']);
+    await t.close();
+  });
+
+  test('the server answers half a sentence while they are still talking: not spoken', async () => {
+    const t = await talkSession();
+    t.talk();
+    t.pause();
+    t.talk();
+    t.created('half');
+    t.says('half', 'Where would you like to go?');
+    t.ends('half');
+    t.quiet(3);
+    t.created('whole');
+    t.says('whole', 'Searching for Majestic.');
+    expect(t.spoken()).toEqual(['Searching for Majestic.']);
+    await t.close();
+  });
+});
+
+describe('the voice keeps up with the screen: the first line and the answer are said, not the steps in between', () => {
+  const press = (id: string, name = 'press_element') => [{ type: 'function_call', call_id: id, name, arguments: '{}' }];
+  const settle = (ms = 5) => new Promise(res => setTimeout(res, ms));
+  /** The user asks; the agent says one line and presses. */
+  const askedHome = async () => {
+    const t = await talkSession();
+    t.talk();
+    t.pause();
+    t.created('r1');
+    t.says('r1', 'Sure, going back to home now.');
+    t.ends('r1', press('c1'));
+    await settle();
+    return t;
+  };
+
+  test('rental to home: nothing is said about the Services screen on the way', async () => {
+    const t = await askedHome();
+    t.created('r2');
+    t.says('r2', 'This is the Services screen, not home yet. Going to Home now.');
+    expect(t.played()).toBe(1);
+    t.ends('r2', press('c2'));
+    await settle();
+    t.created('r3');
+    t.says('r3', "You're on the home screen now.");
+    t.ends('r3');
+    expect(t.ran).toEqual(['press_element', 'press_element']);
+    expect(t.played()).toBe(2);
+    expect(t.spoken()).toEqual(['Sure, going back to home now.', "You're on the home screen now."]);
+    await t.close();
+  });
+
+  test('a first press without a word: the next line is said, so the user knows it is being done', async () => {
+    const t = await talkSession();
+    t.talk();
+    t.pause();
+    t.created('r1');
+    t.ends('r1', press('c1'));
+    await settle();
+    t.created('r2');
+    t.says('r2', 'Booking the Auto, 129 rupees.');
+    t.ends('r2', press('c2'));
+    expect(t.spoken()).toEqual(['Booking the Auto, 129 rupees.']);
+    await t.close();
+  });
+
+  test('a long answer starts before it is all made', async () => {
+    const t = await askedHome();
+    t.created('r2');
+    t.says('r2', 'Here are all the rides.');
+    expect(t.played()).toBe(1);
+    await settle(1600);
+    expect(t.played()).toBe(2);
+    t.says('r2', 'Which one?');
+    expect(t.played()).toBe(3);
+    await t.close();
+  });
+
+  test('a goodbye is said, though it comes with ending the session', async () => {
+    const t = await askedHome();
+    t.created('r2');
+    t.says('r2', 'Done, bye!');
+    t.ends('r2', press('c2', 'end_conversation'));
+    expect(t.spoken()).toContain('Done, bye!');
+    await t.close();
+  });
+
+  test('the user talks while a line is held: it is never said', async () => {
+    const t = await askedHome();
+    t.created('r2');
+    t.says('r2', "You're on the home screen now.");
+    await settle(400); // past the echo of the first line
+    t.talk();
+    t.ends('r2');
+    expect(t.spoken()).toEqual(['Sure, going back to home now.']);
+    expect(t.played()).toBe(1);
+    await t.close();
+  });
+
+  test('still loading after a long quiet: the user is told', async () => {
+    const t = await askedHome();
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 6000);
+    t.created('r2');
+    t.says('r2', 'Ride options are still loading.');
+    t.ends('r2', press('c2', 'wait_for_screen'));
+    clock.mockRestore();
+    expect(t.spoken()).toContain('Ride options are still loading.');
+    await t.close();
+  });
 });

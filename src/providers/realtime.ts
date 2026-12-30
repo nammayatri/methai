@@ -103,15 +103,17 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
     },
     parse: msg => {
       switch (msg.type) {
+        case 'response.created':
+          return [{ type: 'reply-started', responseId: msg.response?.id }];
         case 'response.output_audio.delta':
         case 'response.audio.delta':
-          return msg.delta ? [{ type: 'audio', base64: msg.delta, replyId: msg.item_id }] : [];
+          return msg.delta ? [{ type: 'audio', base64: msg.delta, replyId: msg.item_id, responseId: msg.response_id }] : [];
         case 'response.output_audio_transcript.delta':
         case 'response.audio_transcript.delta':
           return msg.delta ? [{ type: 'agent-text', text: msg.delta, partial: true }] : [];
         case 'response.output_audio_transcript.done':
         case 'response.audio_transcript.done':
-          return msg.transcript?.trim() ? [{ type: 'agent-text', text: msg.transcript.trim() }] : [];
+          return msg.transcript?.trim() ? [{ type: 'agent-text', text: msg.transcript.trim(), responseId: msg.response_id }] : [];
         case 'input_audio_buffer.speech_started':
           return [{ type: 'user-speaking' }];
         case 'conversation.item.input_audio_transcription.delta': {
@@ -125,8 +127,8 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
         case 'response.done': {
           const output: any[] = msg.response?.output ?? [];
           const calls = output.filter(o => o.type === 'function_call');
-          if (calls.length) return [{ type: 'tool-calls', calls: calls.map(c => ({ id: c.call_id, name: c.name, args: c.arguments })) }];
-          return [{ type: 'reply-done', cancelled: msg.response?.status === 'cancelled' }];
+          if (calls.length) return [{ type: 'tool-calls', calls: calls.map(c => ({ id: c.call_id, name: c.name, args: c.arguments })), responseId: msg.response?.id }];
+          return [{ type: 'reply-done', cancelled: msg.response?.status === 'cancelled', responseId: msg.response?.id }];
         }
         case 'error': {
           const message: string = msg.error?.message ?? '';
@@ -140,7 +142,9 @@ export function openAIRealtimeProtocol(settings: OpenAIRealtimeSettings = {}): V
           // detection started the reply first, and that reply answers them), and ending a turn the
           // server had just ended itself.
           const harmless = /cancel|truncat|already_has_active_response|already in progress|commit_empty/i;
-          return [{ type: 'error', message: message || 'error', fatal: !harmless.test(`${msg.error?.code ?? ''} ${message}`) }];
+          const about = `${msg.error?.code ?? ''} ${message}`;
+          const busy = /already_has_active_response|already in progress/i.test(about);
+          return [{ type: 'error', message: message || 'error', fatal: !harmless.test(about), ...(busy && { busy }) }];
         }
         default:
           return [];
