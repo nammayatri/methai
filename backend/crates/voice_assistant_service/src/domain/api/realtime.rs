@@ -30,6 +30,7 @@ use crate::{
 use super::{
     instructions::{ContextFrom, SessionInstructions},
     turns::ManualTurns,
+    unsure::UnsureWords,
 };
 
 /// Why a session ended (the log line, and the close reason the app gets).
@@ -63,6 +64,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
     };
     let (idle, max_session) = (rt.idle, rt.max_session);
     let turns = rt.manual_turns.contains(&model).then(|| ManualTurns::new(rt.turns));
+    let unsure = rt.retry_blocked.then(UnsureWords::default);
     let rows = s.prompts.prompts(rider.app, rider.city.as_deref()).await;
     let instructions = SessionInstructions::new(rows, &rt.instructions, rt.instructions_at).with_past_locations(model.starts_with("juspay"));
     let events = s.events.clone();
@@ -73,7 +75,7 @@ pub async fn realtime(State(s): State<AppState>, Extension(rider): Extension<Rid
         if transcripts {
             stats.record_conversation();
         }
-        let (end, context) = relay(socket, upstream, idle, max_session, turns, &instructions, &mut stats).await;
+        let (end, context) = relay(socket, upstream, idle, max_session, turns, unsure, &instructions, &mut stats).await;
         drop((user_slot, pod_slot));
         log(&format!(
             "realtime {model} {:.0}s {end:?}  rider={} context={context:?} session={} model_session={} past_locations={}",
@@ -98,6 +100,7 @@ async fn relay(
     idle: Duration,
     max_session: Duration,
     mut turns: Option<ManualTurns>,
+    mut unsure: Option<UnsureWords>,
     instructions: &SessionInstructions,
     stats: &mut SessionStats,
 ) -> (End, ContextFrom) {
@@ -148,6 +151,14 @@ async fn relay(
                     Some(Ok(ModelMsg::Text(t))) => {
                         stats.on_model_text(t.as_str());
                         if let Some(turns) = turns.as_mut() { then = turns.on_model_text(t.as_str()); }
+                        if let Some(unsure) = unsure.as_mut() {
+                            let frame = unsure.on_model_text(t.as_str());
+                            frame.to_model.iter().for_each(|sent| stats.on_app_text(sent));
+                            if !tell_all(&mut app_tx, &frame.to_app).await { break End::AppClosed; }
+                            if !send_all(&mut model_tx, &frame.to_model).await { break End::ModelClosed; }
+                            if !send_all(&mut model_tx, &then).await { break End::ModelClosed; }
+                            continue;
+                        }
                         AppMsg::Text(t.as_str().into())
                     }
                     Some(Ok(ModelMsg::Binary(b))) => AppMsg::Binary(b),
@@ -178,9 +189,9 @@ async fn relay(
 }
 
 /// Events the service adds for the app (manual turns); false once its socket is gone.
-async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[&str]) -> bool {
+async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[impl AsRef<str>]) -> bool {
     for event in events {
-        if app_tx.send(AppMsg::Text((*event).into())).await.is_err() {
+        if app_tx.send(AppMsg::Text(event.as_ref().into())).await.is_err() {
             return false;
         }
     }
@@ -188,9 +199,9 @@ async fn tell_all<S: SinkExt<AppMsg> + Unpin>(app_tx: &mut S, events: &[&str]) -
 }
 
 /// Events the service adds for the model (manual turns); false once its socket is gone.
-async fn send_all<S: SinkExt<ModelMsg> + Unpin>(model_tx: &mut S, events: &[&str]) -> bool {
+async fn send_all<S: SinkExt<ModelMsg> + Unpin>(model_tx: &mut S, events: &[impl AsRef<str>]) -> bool {
     for event in events {
-        if model_tx.send(ModelMsg::Text((*event).into())).await.is_err() {
+        if model_tx.send(ModelMsg::Text(event.as_ref().into())).await.is_err() {
             return false;
         }
     }
@@ -252,6 +263,7 @@ mod tests {
                 max_session: std::time::Duration::from_secs(30),
                 idle: std::time::Duration::from_secs(30),
                 manual_turns: vec![],
+                retry_blocked: true,
                 turns: Default::default(),
                 instructions_at: Default::default(),
                 instructions: String::new(),

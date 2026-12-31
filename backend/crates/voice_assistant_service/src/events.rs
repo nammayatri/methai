@@ -262,7 +262,7 @@ fn app_message(text: &str) -> Option<(&'static str, String)> {
     (!said.is_empty()).then_some((role, said))
 }
 
-fn event_type(text: &str) -> Option<&str> {
+pub fn event_type(text: &str) -> Option<&str> {
     let after_key = &text[text.find("\"type\"")? + 6..];
     let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
     after_colon.split('"').next()

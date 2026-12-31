@@ -88,6 +88,8 @@ pub struct Realtime {
     pub manual_turns: Vec<String>,
     /// How the service hears those turns.
     pub turns: TurnSettings,
+    /// Tool calls Juspay blocked because the words were unclear are asked for again (api::unsure).
+    pub retry_blocked: bool,
     /// Added to the end of the app's instructions in every session (e.g. how briefly to speak), when
     /// the database has no active prompt for the user's city (or isn't set up).
     pub instructions: String,
@@ -208,6 +210,7 @@ impl Config {
                 max_open: var("REALTIME_MAX_OPEN", "4").parse()?,
                 max_session: Duration::from_secs(var("REALTIME_MAX_SESSION_SECS", "600").parse()?),
                 idle: Duration::from_secs(var("REALTIME_IDLE_SECS", "60").parse()?),
+                retry_blocked: var("REALTIME_RETRY_BLOCKED", "true") == "true",
                 instructions: var("REALTIME_INSTRUCTIONS", ""),
                 instructions_at: var("REALTIME_INSTRUCTIONS_AT", "end").parse().map_err(anyhow::Error::msg)?,
                 manual_turns: var("REALTIME_MANUAL_TURNS", "").split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
